@@ -121,12 +121,16 @@ function getAccessibleName(element) {
   }
 
   if (element.labels?.length) {
-    return normalize(
-      Array.from(element.labels)
-        .map(label => label.textContent)
-        .join(" ")
-    );
-  }
+  const uniqueLabels = [...new Set(
+    Array.from(element.labels)
+  )];
+
+  return normalize(
+    uniqueLabels
+      .map(label => label.textContent)
+      .join(" ")
+  );
+}
 
   const tag = element.tagName.toLowerCase();
 
@@ -259,9 +263,14 @@ function collectSnapshot() {
   const restoreButtonId = "lotus-restore-button";
   const restoreStyleId = "lotus-restore-style";
   const existing = document.getElementById(hostId);
-
   if (existing) {
-    existing.__lotusClose?.();
+    if (typeof existing._lotusCleanup === "function") {
+      existing._lotusCleanup();
+    } else {
+      existing.remove();
+      document.getElementById(restoreButtonId)?.remove();
+      document.getElementById(restoreStyleId)?.remove();
+    }
     return;
   }
   const approvedText = new Set([
@@ -273,54 +282,71 @@ function collectSnapshot() {
 
   "Section / Subdivision Code",
   "Consumer Account Number",
-  "Registered Mobile Number",
+  "Registered Mobile Number (optional)",
   "Fetch Bill Details",
+  "Start another lookup",
 
   "text",
 
   "Consumer Services Portal > Online Bill Enquiry and Payment",
 
-  "Please ensure that the consumer account particulars entered below correspond to the registered service connection. Payments are subject to applicable transaction levies.",
+  "Please ensure the consumer account particulars match the registered service connection. This is a fictional demo portal. No payment is collected or submitted.",
 
-  "Demo portal only. The amounts and account fields are fictional. This page does not process payments."
+  "This portal is for the Lotus demo only. Do not enter real account or personal information. It does not connect to an electricity provider or process payments.",
+
+  "Demo only: these values are fictional. Lotus does not submit a payment."
 ]);
 const rawSnapshot = collectSnapshot();
 const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
 
+
   function isTrustedDemoPortal(sanitizedSnapshot) {
-    const protocol = window.location.protocol;
-    let pathname = "";
-    try {
-      pathname = decodeURIComponent(window.location.pathname);
-    } catch {
-      return false;
-    }
+  const protocol = window.location.protocol;
+  let pathname = "";
 
-    const isLocalFileDemo =
-      protocol === "file:" && pathname.endsWith("/demo-portal/index.html");
-
-    const isLocalServerDemo =
-      (protocol === "http:" || protocol === "https:") &&
-      ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname) &&
-      (pathname === "/" ||
-        pathname.endsWith("/index.html") ||
-        pathname.endsWith("/demo-portal/") ||
-        pathname.endsWith("/demo-portal/index.html"));
-
-    if (!isLocalFileDemo && !isLocalServerDemo) {
-      return false;
-    }
-
-    return (
-      sanitizedSnapshot.title === "City Electricity Services — Demo Portal" &&
-      sanitizedSnapshot.text_blocks.includes(
-        "Demo portal only. The amounts and account fields are fictional. This page does not process payments."
-      ) &&
-      sanitizedSnapshot.elements.some(
-        el => el.role === "text-input" && el.name === "Consumer Account Number"
-      )
-    );
+  try {
+    pathname = decodeURIComponent(window.location.pathname);
+  } catch {
+    return false;
   }
+
+  const isLocalFileDemo =
+    protocol === "file:" &&
+    pathname.endsWith("/demo-portal/index.html");
+
+  const isLocalServerDemo =
+    (protocol === "http:" || protocol === "https:") &&
+    ["127.0.0.1", "localhost", "[::1]"].includes(
+      window.location.hostname
+    ) &&
+    (
+      pathname === "/" ||
+      pathname === "/demo-portal" ||
+      pathname.endsWith("/index.html") ||
+      pathname.endsWith("/demo-portal/") ||
+      pathname.endsWith("/demo-portal/index.html")
+    );
+
+  if (!isLocalFileDemo && !isLocalServerDemo) {
+    return false;
+  }
+
+  return (
+    sanitizedSnapshot.title ===
+      "City Electricity Services — Demo Portal" &&
+
+    sanitizedSnapshot.text_blocks.includes(
+      "This portal is for the Lotus demo only. Do not enter real account or personal information. It does not connect to an electricity provider or process payments."
+    ) &&
+
+    sanitizedSnapshot.elements.some(
+      el =>
+        el.role === "text-input" &&
+        el.name === "Consumer Account Number" &&
+        el.visible === true
+    )
+  );
+}
 
   function createPageInertManager(hostEl, excludedIds) {
     const savedStates = [];
@@ -371,348 +397,127 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
   const previousActiveElement =
     document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-  const body = document.body;
-  const previousBodyInert = body?.inert ?? false;
-  const previousAriaHidden = body?.getAttribute("aria-hidden");
-  const previousOverflow = document.documentElement.style.overflow;
-  let restoreButton;
-
   const host = document.createElement("div");
   host.id = hostId;
-  host.style.cssText =
-    "position:fixed;inset:0;z-index:2147483647;";
-
+  host.style.cssText = "position:fixed;inset:0;z-index:2147483647";
   const shadow = host.attachShadow({ mode: "open" });
-
   const style = document.createElement("style");
-  style.textContent = `
-    :host { all: initial; }
+  style.textContent = OVERLAY_STYLES;
 
-    * { box-sizing: border-box; }
+  const inertManager = createPageInertManager(
+    host,
+    new Set([restoreButtonId, restoreStyleId])
+  );
 
-    .screen {
-      min-height: 100vh;
-      overflow-y: auto;
-      padding: 32px 18px;
-      background: #101d2b;
-      color: #172b3a;
-      font: 15px/1.5 system-ui, sans-serif;
-    }
+  let focusTrapActive = true;
 
-    .topbar {
-      max-width: 900px;
-      margin: 0 auto 35px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      color: white;
-    }
+  const getFocusableElements = () =>
+    Array.from(
+      shadow.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter(
+      el =>
+        !el.hidden &&
+        el.getClientRects().length > 0 &&
+        window.getComputedStyle(el).visibility !== "hidden"
+    );
 
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      font-size: 23px;
-      font-weight: 800;
-      letter-spacing: 1px;
-    }
-
-    .logo {
-      width: 42px;
-      height: 42px;
-      display: grid;
-      place-items: center;
-      border-radius: 14px;
-      background: #21c6ad;
-      color: #102b35;
-      font-size: 23px;
-    }
-
-    .status {
-      color: #8ee7d7;
-      font-size: 12px;
-      border: 1px solid #315b60;
-      border-radius: 30px;
-      padding: 7px 13px;
-    }
-
-    .card {
-      max-width: 560px;
-      margin: 0 auto;
-      padding: 35px;
-      background: white;
-      border-radius: 22px;
-      box-shadow: 0 24px 80px #0005;
-    }
-
-    .eyebrow {
-      color: #159c8d;
-      font-size: 12px;
-      font-weight: 800;
-      letter-spacing: 2px;
-      text-transform: uppercase;
-    }
-
-    h1 {
-      margin: 10px 0;
-      font-size: 30px;
-      line-height: 1.2;
-      color: #142b3c;
-    }
-
-    .intro {
-      color: #657786;
-      margin-bottom: 27px;
-    }
-
-    .step {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 25px;
-      color: #71818e;
-      font-size: 12px;
-    }
-
-    .step span {
-      width: 25px;
-      height: 25px;
-      display: grid;
-      place-items: center;
-      border-radius: 50%;
-      background: #d9f6f0;
-      color: #087f70;
-      font-weight: 800;
-    }
-
-    label {
-      display: block;
-      margin: 18px 0 7px;
-      font-weight: 700;
-      color: #233b4b;
-    }
-
-    input {
-      width: 100%;
-      padding: 14px;
-      border: 1px solid #d8e1e8;
-      border-radius: 10px;
-      background: #f9fbfc;
-      color: #172b3a;
-      font: inherit;
-      outline: none;
-    }
-
-    input:focus {
-      border-color: #16ad9b;
-      box-shadow: 0 0 0 3px #16ad9b20;
-    }
-
-    .hint {
-      margin-top: 6px;
-      color: #83919b;
-      font-size: 12px;
-    }
-
-    .primary {
-      width: 100%;
-      margin-top: 25px;
-      padding: 15px;
-      border: 0;
-      border-radius: 11px;
-      background: #13aa98;
-      color: white;
-      font: inherit;
-      font-weight: 800;
-      cursor: pointer;
-    }
-
-    .primary:hover { background: #078d7e; }
-    .primary:disabled { opacity: .6; cursor: wait; }
-
-    .message {
-      min-height: 24px;
-      margin-top: 14px;
-      font-size: 13px;
-      color: #087f70;
-    }
-
-    .footer {
-      max-width: 560px;
-      margin: 22px auto;
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-    }
-
-    .footer button {
-      border: 0;
-      background: transparent;
-      color: white;
-      padding: 10px;
-      cursor: pointer;
-      font: inherit;
-      font-size: 13px;
-    }
-
-    #stop { color: #ffaaa8; }
-
-    button:focus-visible {
-      outline: 3px solid #f3bd55;
-      outline-offset: 3px;
-    }
-
-    @media(max-width: 520px) {
-      .card { padding: 23px; }
-      h1 { font-size: 25px; }
-      .screen { padding: 20px 12px; }
-    }
-  `;
-
-  const screen = document.createElement("main");
-  screen.className = "screen";
-  screen.setAttribute("aria-label", "Lotus electricity bill assistant");
-
-  screen.innerHTML = `
-    <header class="topbar">
-      <div class="brand">
-        <div class="logo" aria-hidden="true">✿</div>
-        LOTUS
-      </div>
-      <div class="status">● ASSISTANT ACTIVE</div>
-    </header>
-
-    <section class="card">
-      <div class="eyebrow">Simple. Clear. Accessible.</div>
-
-      <h1>Let's find your electricity bill.</h1>
-
-      <p class="intro">
-        Enter your account details below.
-        Lotus will help you through the next step.
-      </p>
-
-      <div class="step">
-        <span>1</span> ACCOUNT DETAILS
-        <span>2</span> BILL PROCESS
-      </div>
-
-      <form id="bill-form" novalidate>
-        <label for="consumer">Consumer Account Number</label>
-        <input
-          id="consumer"
-          type="text"
-          inputmode="numeric"
-          autocomplete="off"
-          placeholder="Enter account number"
-          aria-describedby="consumer-hint"
-        />
-        <div class="hint" id="consumer-hint">
-          Enter the number shown on your electricity bill.
-        </div>
-
-        <label for="section">Section / Subdivision Code</label>
-        <input
-          id="section"
-          type="text"
-          autocomplete="off"
-          placeholder="Enter section code"
-        />
-
-        <button class="primary" id="continue" type="submit">
-          Continue →
-        </button>
-
-        <div
-          class="message"
-          id="message"
-          role="status"
-          aria-live="polite"
-        ></div>
-      </form>
-    </section>
-
-    <footer class="footer">
-      <button id="original">↗ Show Original Page</button>
-      <button id="stop">Stop Lotus ×</button>
-    </footer>
-  `;
-
-  shadow.append(style, screen);
-  document.documentElement.append(host);
-
-  const input = shadow.getElementById("consumer-account");
-  const form = shadow.getElementById("lookup-form");
-  const error = shadow.getElementById("account-error");
-  const status = shadow.getElementById("lookup-status");
-  const continueButton = shadow.getElementById("continue");
-
-  const restoreBodyState = () => {
-    if (!body) return;
-    body.inert = previousBodyInert;
-    if (previousAriaHidden === null) body.removeAttribute("aria-hidden");
-    else body.setAttribute("aria-hidden", previousAriaHidden);
-    document.documentElement.style.overflow = previousOverflow;
-  };
-
-  const close = () => {
-    restoreBodyState();
-    restoreButton?.remove();
-    host.remove();
-  };
-  host.__lotusClose = close;
-
-  if (body) {
-    body.inert = true;
-    body.setAttribute("aria-hidden", "true");
-  }
-  document.documentElement.style.overflow = "hidden";
-  input.focus();
-
-  form.addEventListener("submit", event => {
-    event.preventDefault();
-    error.hidden = true;
-    error.textContent = "";
-    status.hidden = true;
-
-    if (!input.value.trim()) {
-      error.textContent = "Please enter your consumer account number to continue.";
-      error.hidden = false;
-      input.focus();
+  const onShadowKeyDown = (event) => {
+    if (!focusTrapActive || event.key !== "Tab") {
       return;
     }
 
-    // The lookup/action pipeline belongs to the extension integration. Do not
-    // transmit this value or pretend a page action has happened before it exists.
-    status.textContent = "The Lotus page-action connection is not available yet. Show the original page to use the fictional portal lookup.";
-    status.hidden = false;
-  });
+    const focusables = getFocusableElements();
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
 
-  shadow.getElementById("original").addEventListener("click", () => {
-    restoreBodyState();
-    host.style.display = "none";
-    restoreButton = document.createElement("button");
-    restoreButton.type = "button";
-    restoreButton.textContent = "Return to Lotus";
-    restoreButton.setAttribute("aria-label", "Return to Lotus simplified screen");
-    restoreButton.style.cssText = "position:fixed;right:16px;top:16px;z-index:2147483647;min-height:48px;padding:12px 16px;font:700 16px system-ui;border:0;border-radius:8px;background:#155eef;color:white;cursor:pointer";
-    restoreButton.addEventListener("click", () => {
-      restoreButton.remove();
-      restoreButton = undefined;
-      host.style.display = "block";
-      if (body) {
-        body.inert = true;
-        body.setAttribute("aria-hidden", "true");
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = shadow.activeElement;
+
+    if (event.shiftKey) {
+      if (!active || active === first || active === ui.card || !ui.card.contains(active)) {
+        event.preventDefault();
+        last.focus();
       }
-      document.documentElement.style.overflow = "hidden";
-      input.focus();
-    }, { once: true });
-    document.documentElement.append(restoreButton);
-    restoreButton.focus();
-  });
+    } else if (!active || active === last || !ui.card.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
-  shadow.getElementById("stop").addEventListener("click", close);
-  screen.addEventListener("keydown", event => {
-    if (event.key === "Escape") close();
-  });
+  const onDocumentFocusIn = (event) => {
+    if (!focusTrapActive || !host.isConnected || host.style.display === "none") {
+      return;
+    }
+    if (event.target !== host) {
+      const focusables = getFocusableElements();
+      const fallback = focusables[0] || ui.card;
+      fallback?.focus({ preventScroll: true });
+    }
+  };
+
+  const removeRestoreUi = () => {
+    document.getElementById(restoreButtonId)?.remove();
+    document.getElementById(restoreStyleId)?.remove();
+  };
+
+  const cleanup = () => {
+    focusTrapActive = false;
+    shadow.removeEventListener("keydown", onShadowKeyDown);
+    document.removeEventListener("focusin", onDocumentFocusIn, true);
+    inertManager.restore();
+    removeRestoreUi();
+    host.remove();
+    if (
+      previousActiveElement &&
+      previousActiveElement.isConnected &&
+      typeof previousActiveElement.focus === "function"
+    ) {
+      previousActiveElement.focus({ preventScroll: true });
+    }
+  };
+
+  const showOriginalPage = () => {
+    focusTrapActive = false;
+    inertManager.restore();
+    host.style.display = "none";
+    removeRestoreUi();
+
+    const restoreStyle = document.createElement("style");
+    restoreStyle.id = restoreStyleId;
+    restoreStyle.textContent = RESTORE_BUTTON_STYLES;
+
+    const restore = createRestoreButton(() => {
+      removeRestoreUi();
+      host.style.display = "block";
+      inertManager.apply();
+      focusTrapActive = true;
+      ui.card.focus({ preventScroll: true });
+    });
+
+    document.documentElement.append(restoreStyle, restore);
+    restore.focus({ preventScroll: true });
+  };
+
+  const ui = isTrustedDemoPortal(snapshot)
+    ? renderElectricityLookupScreen({
+        onShowOriginal: showOriginalPage,
+        onStop: cleanup
+      })
+    : renderUnsupportedPageScreen({
+        onShowOriginal: showOriginalPage,
+        onStop: cleanup
+      });
+
+  host._lotusCleanup = cleanup;
+  shadow.append(style, ui.screen);
+  shadow.addEventListener("keydown", onShadowKeyDown);
+  document.addEventListener("focusin", onDocumentFocusIn, true);
+  document.documentElement.append(host);
+  inertManager.apply();
+  ui.card.focus({ preventScroll: true });
 })();
