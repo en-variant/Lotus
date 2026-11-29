@@ -27,6 +27,11 @@ The original Day 1 assignments are historical. Follow the current [AI navigator 
 
 The first screen is specified in [DAY1_OVERLAY_SPEC.md](docs/DAY1_OVERLAY_SPEC.md). The local `/plan` request and response, including the temporary `demo-consumer-number` target ID, are documented in [MEMBER4_INTEGRATION.md](docs/MEMBER4_INTEGRATION.md).
 
+## Second day
+
+Use the [Day 2 AI-assisted work plan](docs/DAY2_PLAN.md) for the three-hour assignments for Members 1–4.
+Issue-ready descriptions are collected in [DAY2_ISSUES.md](docs/DAY2_ISSUES.md).
+
 ## Run the starter pieces
 
 - To enable agent assessments, run the local server with a server-side OpenAI API key. In a terminal, enter it without echoing it, then start the server:
