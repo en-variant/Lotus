@@ -1,3 +1,5 @@
+import { isDemoSnapshot } from "../shared/snapshot-validator.js";
+
 chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) return;
 
@@ -134,7 +136,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (!message.snapshot || !Array.isArray(message.snapshot.elements)) {
+  if (!isDemoSnapshot(message.snapshot)) {
     sendResponse({ ok: false, error: "A sanitized page snapshot is required." });
     return false;
   }
