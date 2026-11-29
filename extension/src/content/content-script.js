@@ -1,13 +1,28 @@
-import { validateScreenPlan } from "../shared/screen-plan-validator.js";
 import { sanitizeSnapshot } from "../shared/sanitizer.ts";
 import { approvedText } from "../shared/approved-text.js";
+import { validateAction } from "../shared/safety.ts";
+import {
+  assessFields,
+  assessField,
+  detectPageHardStops,
+  containsObviousPersonalValue
+} from "../shared/field-policy.ts";
+import { evaluateSuitability } from "../shared/agent-policy.ts";
+import { createBrowserObservation } from "../shared/agent-observation.js";
 import { OVERLAY_STYLES, RESTORE_BUTTON_STYLES } from "./overlay-styles.js";
 import {
+  createButton,
+  createBanner,
+  createHeading,
+  renderScreenPlanComponents,
   renderElectricityLookupScreen,
-  renderUnsupportedPageScreen,
-  createRestoreButton
+  renderReadOnlyPagePreview,
+  createRestoreButton,
+  setBannerState,
+  setButtonLoading,
+  validateConsumerAccountNumber
 } from "./overlay-components.js";
-(async () => {
+(() => {
   function isVisible(element) {
   if (!element || !element.isConnected) {
     return false;
@@ -43,6 +58,29 @@ import {
     current = current.parentElement;
   }
 
+  return true;
+}
+function isVisibleForAction(element) {
+  if (!element || !element.isConnected || element.getClientRects().length === 0) {
+    return false;
+  }
+
+  let current = element;
+  while (current) {
+    const style = window.getComputedStyle(current);
+    const lotusTemporarilyHidBody = current === document.body && current.inert;
+    if (
+      current.hidden ||
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse" ||
+      Number(style.opacity) === 0 ||
+      (current.getAttribute("aria-hidden") === "true" && !lotusTemporarilyHidBody)
+    ) {
+      return false;
+    }
+    current = current.parentElement;
+  }
   return true;
 }
 function getElementRole(element) {
@@ -197,41 +235,6 @@ function getContext(element) {
 
   return "";
 }
-async function fetchScreenPlan(snapshot) {
-  try {
-    const response = await chrome.runtime.sendMessage({
-      type: "LOTUS_REQUEST_PLAN",
-      snapshot: snapshot
-    });
-
-    if (!response || response.ok !== true) {
-      return {
-        plan: null,
-        status: "unavailable"
-      };
-    }
-
-    const plan = response.plan;
-
-    if (!validateScreenPlan(plan, snapshot)) {
-      return {
-        plan: null,
-        status: "invalid"
-      };
-    }
-
-    return {
-      plan: plan,
-      status: "connected"
-    };
-
-  } catch {
-    return {
-      plan: null,
-      status: "unavailable"
-    };
-  }
-}
 function collectSnapshot() {
   const selector = [
     "h1", "h2", "h3", "h4", "h5", "h6",
@@ -268,6 +271,10 @@ function collectSnapshot() {
       context: getContext(element)
     };
 
+    if ("disabled" in element) {
+      item.disabled = Boolean(element.disabled || element.getAttribute("aria-disabled") === "true");
+    }
+
     if (element.tagName === "INPUT") {
       item.type = element.type;
     }
@@ -281,11 +288,12 @@ function collectSnapshot() {
   });
 
   const textBlocks = Array.from(
-    document.querySelectorAll("p, h1, h2, h3, h4, h5, h6")
+    document.querySelectorAll("p, h1, h2, h3, h4, h5, h6, li, dt, dd, th, td, blockquote, [role='alert'], [role='status']")
   )
+    .slice(0, 100)
     .filter(element => isVisible(element))
     .map(element =>
-      element.textContent.replace(/\s+/g, " ").trim()
+      element.textContent.replace(/\s+/g, " ").trim().slice(0, 500)
     )
     .filter(Boolean);
 
@@ -295,6 +303,26 @@ function collectSnapshot() {
     elements: elements,
     text_blocks: textBlocks
  };
+}
+
+function collectSnapshotWithPageRestored(inertManager) {
+  inertManager.restore();
+  try {
+    return collectSnapshot();
+  } finally {
+    inertManager.apply();
+  }
+}
+
+function pageStructureSignature(snapshot) {
+  return JSON.stringify({
+    title: snapshot.title,
+    elements: snapshot.elements.map(element => [
+      element.id, element.role, element.name, element.type || "", element.visible,
+      element.disabled ?? false, element.context || ""
+    ]),
+    text_blocks: snapshot.text_blocks
+  });
 }
   const hostId = "lotus-extension-host";
   const restoreButtonId = "lotus-restore-button";
@@ -310,7 +338,6 @@ function collectSnapshot() {
     }
     return;
   }
-
 const rawSnapshot = collectSnapshot();
 const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
 
@@ -361,6 +388,483 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
         el.visible === true
     )
   );
+}
+
+const PLAN_MESSAGE = "LOTUS_REQUEST_LOCAL_PLAN";
+
+function requestPlanFromWorker(pageSnapshot) {
+  if (!globalThis.chrome?.runtime?.sendMessage) {
+    return Promise.resolve({
+      ok: false,
+      error: "The Lotus extension service worker is unavailable."
+    });
+  }
+
+  return chrome.runtime.sendMessage({
+    type: PLAN_MESSAGE,
+    snapshot: pageSnapshot
+  }).catch(() => ({
+    ok: false,
+    error: "The local Lotus plan service is unavailable."
+  }));
+}
+
+function requestAgentTurnFromWorker(payload) {
+  if (!globalThis.chrome?.runtime?.sendMessage) {
+    return Promise.resolve({ ok: false, error: "The Lotus extension service worker is unavailable." });
+  }
+  return chrome.runtime.sendMessage({
+    type: "LOTUS_AGENT_TURN",
+    payload
+  }).catch(() => ({ ok: false, error: "The Lotus AI service is unavailable." }));
+}
+
+function requestAgentSessionFromWorker(action, goal) {
+  if (!globalThis.chrome?.runtime?.sendMessage) return Promise.resolve({ ok: false });
+  return chrome.runtime.sendMessage({
+    type: "LOTUS_AGENT_SESSION",
+    action,
+    ...(typeof goal === "string" ? { goal } : {})
+  }).catch(() => ({ ok: false }));
+}
+
+const isPlainObject = value =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+function validateServerPlan(plan, pageSnapshot) {
+  if (
+    !isPlainObject(plan) ||
+    typeof plan.screen_id !== "string" ||
+    typeof plan.title !== "string" ||
+    !plan.title.trim() ||
+    plan.title.length > 120 ||
+    typeof plan.language !== "string" ||
+    !Array.isArray(plan.components) ||
+    plan.components.length === 0 ||
+    plan.components.length > 30
+  ) {
+    return { ok: false, error: "The plan response has an invalid screen shape." };
+  }
+
+  const fields = [];
+  const validText = value => typeof value === "string" && value.length <= 1000;
+  for (const component of plan.components) {
+    if (!isPlainObject(component) || typeof component.type !== "string") {
+      return { ok: false, error: "The plan contains an invalid component." };
+    }
+
+    if (["heading", "explainer", "warning"].includes(component.type)) {
+      if (!validText(component.text)) {
+        return { ok: false, error: "The plan contains invalid screen text." };
+      }
+      continue;
+    }
+
+    if (component.type === "field") {
+      if (
+        typeof component.bind !== "string" ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(component.bind) ||
+        !validText(component.label) ||
+        component.input !== "text"
+      ) {
+        return { ok: false, error: "The plan contains an invalid field." };
+      }
+      const matches = pageSnapshot.elements.filter(element =>
+        element.id === component.bind &&
+        element.visible &&
+        element.role === "text-input" &&
+        element.name === "Consumer Account Number"
+      );
+      if (matches.length !== 1) {
+        return {
+          ok: false,
+          error: "The plan refers to a field that is missing from this page. Show the original page instead."
+        };
+      }
+      fields.push({ component, target: matches[0] });
+      continue;
+    }
+
+    if (component.type === "summary") {
+      if (!validText(component.label) || !validText(component.value)) {
+        return { ok: false, error: "The plan contains an invalid summary." };
+      }
+      continue;
+    }
+
+    if (component.type === "fee_table") {
+      if (!Array.isArray(component.rows) || component.rows.length > 30 ||
+          component.rows.some(row => !isPlainObject(row) ||
+            !validText(row.label) || !validText(row.amount) || !validText(row.explain))) {
+        return { ok: false, error: "The plan contains an invalid fee table." };
+      }
+      continue;
+    }
+
+    if (component.type === "button") {
+      const action = component.action;
+      if (!isPlainObject(action) || typeof action.target !== "string" ||
+          !pageSnapshot.elements.some(element =>
+            element.id === action.target && element.visible)) {
+        return { ok: false, error: "The plan button refers to an unknown page element." };
+      }
+      if (!validText(component.label)) {
+        return { ok: false, error: "The plan contains an invalid button label." };
+      }
+      continue;
+    }
+
+    // Day 1 only executes one consumer-number fill. Other writable controls
+    // remain unsupported until their action validation and executor are added.
+    return { ok: false, error: "The plan contains an unsupported component." };
+  }
+
+  if (fields.length !== 1) {
+    return { ok: false, error: "The Day 1 plan must bind exactly one consumer-number field." };
+  }
+  return { ok: true, target: fields[0].target, field: fields[0].component };
+}
+
+function waitForDomQuiet(root, quietMs = 100, maxMs = 1200) {
+  return new Promise(resolve => {
+    let quietTimer;
+    const finish = () => {
+      observer.disconnect();
+      clearTimeout(quietTimer);
+      clearTimeout(maxTimer);
+      resolve();
+    };
+    const observer = new MutationObserver(() => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(finish, quietMs);
+    });
+    observer.observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    quietTimer = setTimeout(finish, quietMs);
+    const maxTimer = setTimeout(finish, maxMs);
+  });
+}
+
+function executeConsumerNumberFill(targetId, expectedName, value, pageSnapshot, inertManager) {
+  const denied = message => ({ ok: false, message });
+  const target = pageSnapshot.elements.find(element => element.id === targetId);
+  const liveMatches = Array.from(document.querySelectorAll("[data-lotus-id]"))
+    .filter(element => element.getAttribute("data-lotus-id") === targetId);
+
+  if (!target || liveMatches.length !== 1) {
+    return denied("The consumer-number field changed. Show the original page and try again.");
+  }
+
+  const input = liveMatches[0];
+  const fieldIsVisible = isVisibleForAction(input);
+  const fieldRole = getElementRole(input);
+  const fieldNameMatches = getAccessibleName(input) === expectedName;
+  const fieldIsPlainTextInput = input.tagName === "INPUT" && input.type === "text";
+  if (!fieldIsVisible || fieldRole !== "text-input" || !fieldNameMatches || !fieldIsPlainTextInput) {
+    return denied("The consumer-number field is no longer safe to fill.");
+  }
+
+  const approved = new Map([[`fill:${targetId}`, "fill"]]);
+  const decision = validateAction(
+    { op: "fill", target: targetId, value },
+    pageSnapshot.elements,
+    approved
+  );
+  if (!decision.allowed || !decision.requiresConfirmation) {
+    return denied(decision.reason || "This action is not approved.");
+  }
+
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (!setter) return denied("The browser input setter is unavailable.");
+
+  input.scrollIntoView({ behavior: "smooth", block: "center" });
+  const oldOutline = input.style.outline;
+  const oldOutlineOffset = input.style.outlineOffset;
+  input.style.outline = "3px solid #f5a623";
+  input.style.outlineOffset = "3px";
+  setter.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+
+  return waitForDomQuiet(document.body).then(() => {
+    input.style.outline = oldOutline;
+    input.style.outlineOffset = oldOutlineOffset;
+    inertManager.restore();
+    let freshSnapshot;
+    try {
+      const freshRawSnapshot = collectSnapshot();
+      freshSnapshot = sanitizeSnapshot(freshRawSnapshot, approvedText);
+    } finally {
+      inertManager.apply();
+    }
+    const stillKnown = freshSnapshot.elements.some(element =>
+      element.id === targetId && element.visible && element.name === expectedName
+    );
+    const currentMatches = Array.from(document.querySelectorAll("[data-lotus-id]"))
+      .filter(element => element.getAttribute("data-lotus-id") === targetId);
+    if (!stillKnown || currentMatches.length !== 1 || currentMatches[0].value !== value) {
+      return denied("Lotus could not verify the field update. No form was submitted.");
+    }
+
+    return {
+      ok: true,
+      message: "The consumer number was entered in the demo portal. The form was not submitted."
+    };
+  });
+}
+
+async function executeSafeCandidateFills(entries, pageSnapshot, inertManager, expectedPageSignature) {
+  const denied = message => ({ ok: false, message });
+  if (pageStructureSignature(pageSnapshot) !== expectedPageSignature) {
+    return denied("The page changed after assessment. Lotus stopped; review the page again before filling.");
+  }
+  if (detectPageHardStops(pageSnapshot.elements).length) {
+    return denied("This page includes an authentication, verification, payment, or irreversible-action boundary. Use the original site directly.");
+  }
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 8) {
+    return denied("Choose one or more task fields to fill.");
+  }
+
+  const targets = new Set();
+  for (const entry of entries) {
+    if (
+      !entry ||
+      typeof entry.targetId !== "string" ||
+      typeof entry.expectedName !== "string" ||
+      typeof entry.value !== "string" ||
+      !entry.value.trim() ||
+      entry.value.length > 2000 ||
+      containsObviousPersonalValue(entry.value) ||
+      targets.has(entry.targetId)
+    ) {
+      return denied("A value looks personal, is empty, or has an invalid target. No website fields were changed.");
+    }
+    targets.add(entry.targetId);
+
+    const known = pageSnapshot.elements.filter(element => element.id === entry.targetId);
+    if (known.length !== 1 || known[0].name !== entry.expectedName) {
+      return denied("A task field is missing or ambiguous. No website fields were changed.");
+    }
+    const fieldAssessment = assessField(known[0]);
+    if (fieldAssessment?.handling !== "safe-to-fill-candidate") {
+      return denied("A field is personal or uncertain. Lotus will leave it for you to fill.");
+    }
+    const approved = new Map([[`fill:${entry.targetId}`, "fill"]]);
+    const decision = validateAction(
+      { op: "fill", target: entry.targetId, value: entry.value },
+      pageSnapshot.elements,
+      approved
+    );
+    if (!decision.allowed || !decision.requiresConfirmation) {
+      return denied(decision.reason || "This field is not approved for filling.");
+    }
+  }
+
+  for (const entry of entries) {
+    const matches = Array.from(document.querySelectorAll("[data-lotus-id]"))
+      .filter(element => element.getAttribute("data-lotus-id") === entry.targetId);
+    const input = matches.length === 1 ? matches[0] : null;
+    if (
+      !input ||
+      !isVisibleForAction(input) ||
+      !(input instanceof HTMLInputElement) ||
+      !["text", "search", "number"].includes(input.type) ||
+      getElementRole(input) !== "text-input" ||
+      getAccessibleName(input) !== entry.expectedName ||
+      assessField({
+        id: entry.targetId,
+        role: "text-input",
+        name: getAccessibleName(input),
+        type: input.type,
+        visible: true,
+        context: getContext(input)
+      })?.handling !== "safe-to-fill-candidate"
+    ) {
+      return denied("A task field is missing, changed, or no longer safe. No website fields were changed.");
+    }
+  }
+
+  let submitIntercepted = false;
+  const preventSubmitDuringFill = event => {
+    submitIntercepted = true;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  document.addEventListener("submit", preventSubmitDuringFill, true);
+  try {
+  for (const entry of entries) {
+    const liveMatches = Array.from(document.querySelectorAll("[data-lotus-id]"))
+      .filter(element => element.getAttribute("data-lotus-id") === entry.targetId);
+    if (liveMatches.length !== 1) {
+      return denied("A target changed or disappeared. Lotus stopped before filling the remaining fields.");
+    }
+
+    const input = liveMatches[0];
+    if (
+      !isVisibleForAction(input) ||
+      !(input instanceof HTMLInputElement) ||
+      !["text", "search", "number"].includes(input.type) ||
+      getElementRole(input) !== "text-input" ||
+      getAccessibleName(input) !== entry.expectedName ||
+      assessField({
+        id: entry.targetId,
+        role: "text-input",
+        name: getAccessibleName(input),
+        type: input.type,
+        visible: true,
+        context: getContext(input)
+      })?.handling !== "safe-to-fill-candidate"
+    ) {
+      return denied("A target changed or is no longer classified as a safe task field. Lotus stopped.");
+    }
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!setter) return denied("The browser input setter is unavailable.");
+
+    const oldOutline = input.style.getPropertyValue("outline");
+    const oldOutlinePriority = input.style.getPropertyPriority("outline");
+    const oldOutlineOffset = input.style.getPropertyValue("outline-offset");
+    const oldOutlineOffsetPriority = input.style.getPropertyPriority("outline-offset");
+    input.style.outline = "3px solid #6d28d9";
+    input.style.outlineOffset = "3px";
+    input.scrollIntoView({ behavior: "smooth", block: "center" });
+    setter.call(input, entry.value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await waitForDomQuiet(document.body);
+
+    inertManager.restore();
+    let currentTarget;
+    try {
+      const matches = Array.from(document.querySelectorAll("[data-lotus-id]"))
+        .filter(element => element.getAttribute("data-lotus-id") === entry.targetId);
+      currentTarget = matches.length === 1 ? matches[0] : null;
+      if (!currentTarget || currentTarget.value !== entry.value) {
+        const partial = entries.indexOf(entry) > 0 ? " Some earlier fields may already be filled." : "";
+        return denied(`Lotus could not verify a field update. No form was submitted.${partial}`);
+      }
+    } finally {
+      inertManager.apply();
+      if (input.isConnected) {
+        if (input.style.getPropertyValue("outline") === "3px solid rgb(109, 40, 217)") {
+          input.style.setProperty("outline", oldOutline, oldOutlinePriority);
+        }
+        if (input.style.getPropertyValue("outline-offset") === "3px") {
+          input.style.setProperty("outline-offset", oldOutlineOffset, oldOutlineOffsetPriority);
+        }
+      }
+    }
+  }
+  } finally {
+    document.removeEventListener("submit", preventSubmitDuringFill, true);
+  }
+
+  if (submitIntercepted) {
+    return denied("The website tried to submit while Lotus filled a field. Lotus blocked the standard submit event; review the original page before continuing.");
+  }
+
+  return {
+    ok: true,
+    message: "Lotus filled the confirmed task fields. Personal and uncertain fields were left for you; the page was not submitted."
+  };
+}
+
+function renderServerPlan(ui, plan, pageSnapshot, inertManager) {
+  const validation = validateServerPlan(plan, pageSnapshot);
+  if (!validation.ok) throw new Error(validation.error);
+
+  const components = plan.components[0]?.type === "heading" &&
+    plan.components[0].text === plan.title
+    ? plan.components.slice(1)
+    : plan.components;
+  const rendered = renderScreenPlanComponents(components);
+  if (rendered.rejected.length > 0) {
+    throw new Error("Lotus could not safely render every part of the plan.");
+  }
+
+  const title = createHeading(plan.title, { id: "lotus-title", level: 1 });
+  ui.card.setAttribute("aria-labelledby", "lotus-title");
+
+  const form = document.createElement("form");
+  form.id = "lotus-plan-form";
+  form.noValidate = true;
+  form.append(rendered.fragment);
+
+  const errorBanner = createBanner({ id: "lotus-plan-error", variant: "error", role: "alert", hidden: true });
+  const statusBanner = createBanner({ id: "lotus-plan-status", variant: "status", role: "status", ariaLive: "polite", hidden: true });
+  const continueButton = createButton({ id: "lotus-plan-continue", label: "Continue", variant: "primary", type: "submit" });
+  form.append(errorBanner, continueButton);
+
+  const targetId = validation.field.bind;
+  const targetName = validation.target.name;
+  const fieldInput = form.querySelector(`#lotus-field-${targetId}`);
+  if (!fieldInput) throw new Error("The screen plan did not render its bound field.");
+
+  const confirmation = document.createElement("section");
+  confirmation.className = "lotus-confirmation-card";
+  confirmation.setAttribute("role", "alertdialog");
+  confirmation.setAttribute("aria-labelledby", "lotus-confirm-title");
+  confirmation.setAttribute("aria-describedby", "lotus-confirm-description");
+  confirmation.hidden = true;
+  const confirmationHeading = createHeading("Confirm this step", { id: "lotus-confirm-title", level: 2 });
+  const confirmationText = document.createElement("p");
+  confirmationText.id = "lotus-confirm-description";
+  confirmationText.textContent = `Lotus will fill the ${targetName} field on the original demo page. It will not submit the form or make a payment.`;
+  const confirmActions = document.createElement("div");
+  confirmActions.className = "actions";
+  const confirmButton = createButton({ id: "lotus-confirm-fill", label: "Confirm and fill number", variant: "primary" });
+  const cancelButton = createButton({ id: "lotus-cancel-fill", label: "Go back", variant: "secondary" });
+  confirmActions.append(confirmButton, cancelButton);
+  confirmation.append(confirmationHeading, confirmationText, confirmActions);
+
+  cancelButton.addEventListener("click", () => {
+    confirmation.hidden = true;
+    form.hidden = false;
+    fieldInput.focus();
+  });
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    setBannerState(errorBanner, { visible: false });
+    const account = validateConsumerAccountNumber(fieldInput.value);
+    if (!account.valid) {
+      setBannerState(errorBanner, { visible: true, text: account.error, iconKind: "error" });
+      fieldInput.setAttribute("aria-invalid", "true");
+      fieldInput.focus();
+      return;
+    }
+
+    fieldInput.removeAttribute("aria-invalid");
+    form.hidden = true;
+    confirmation.hidden = false;
+    confirmButton.focus();
+  });
+
+  confirmButton.addEventListener("click", async event => {
+    if (globalThis.chrome?.runtime?.id && !event.isTrusted) return;
+    setButtonLoading(confirmButton, true, "Filling number...");
+    confirmButton.disabled = true;
+    const result = await executeConsumerNumberFill(
+      targetId,
+      targetName,
+      fieldInput.value.trim(),
+      pageSnapshot,
+      inertManager
+    );
+    confirmation.hidden = true;
+    form.hidden = false;
+    setButtonLoading(confirmButton, false);
+    confirmButton.disabled = false;
+    setBannerState(statusBanner, {
+      visible: true,
+      text: result.message,
+      iconKind: result.ok ? "info" : "error"
+    });
+    statusBanner.setAttribute("tabindex", "-1");
+    statusBanner.focus();
+  });
+
+  ui.body.replaceChildren(title, form, confirmation, statusBanner);
+  fieldInput.focus();
 }
 
   function createPageInertManager(hostEl, excludedIds) {
@@ -415,7 +919,12 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
   const host = document.createElement("div");
   host.id = hostId;
   host.style.cssText = "position:fixed;inset:0;z-index:2147483647";
-  const shadow = host.attachShadow({ mode: "open" });
+  const shadow = host.attachShadow({ mode: "closed" });
+  // Happy DOM exercises the content bundle outside an extension runtime.
+  // Keep a test-only reference there; never expose the overlay root to a page.
+  if (!globalThis.chrome?.runtime?.id) {
+    Object.defineProperty(host, "__lotusTestShadowRoot", { value: shadow });
+  }
   const style = document.createElement("style");
   style.textContent = OVERLAY_STYLES;
 
@@ -480,12 +989,34 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
     document.getElementById(restoreStyleId)?.remove();
   };
 
+  let activeAgentTask = null;
+  let agentRunGeneration = 0;
+  let autoReassessmentTimestamps = [];
+  let routeWatch = null;
+  let pageMutationObserver = null;
+  let reassessmentTimer = null;
   const cleanup = () => {
+    agentRunGeneration += 1;
+    activeAgentTask = null;
+    if (routeWatch) window.clearInterval(routeWatch);
+    pageMutationObserver?.disconnect();
+    if (reassessmentTimer) window.clearTimeout(reassessmentTimer);
+    requestAgentSessionFromWorker("stop");
     focusTrapActive = false;
     shadow.removeEventListener("keydown", onShadowKeyDown);
     document.removeEventListener("focusin", onDocumentFocusIn, true);
     inertManager.restore();
     removeRestoreUi();
+    for (const [element, saved] of highlightedFields) {
+      if (!element.isConnected) continue;
+      if (element.style.getPropertyValue("outline") === saved.appliedOutline) {
+        element.style.setProperty("outline", saved.outline, saved.outlinePriority);
+      }
+      if (element.style.getPropertyValue("outline-offset") === saved.appliedOffset) {
+        element.style.setProperty("outline-offset", saved.offset, saved.offsetPriority);
+      }
+    }
+    highlightedFields.clear();
     host.remove();
     if (
       previousActiveElement &&
@@ -518,40 +1049,396 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
     restore.focus({ preventScroll: true });
   };
 
-  const trustedDemo = isTrustedDemoPortal(snapshot);
+  const highlightedFields = new Map();
+  const applyPageHighlight = (element) => {
+    if (!highlightedFields.has(element)) {
+      highlightedFields.set(element, {
+        outline: element.style.getPropertyValue("outline"),
+        outlinePriority: element.style.getPropertyPriority("outline"),
+        offset: element.style.getPropertyValue("outline-offset"),
+        offsetPriority: element.style.getPropertyPriority("outline-offset"),
+        appliedOutline: "3px solid rgb(185, 28, 28)",
+        appliedOffset: "3px"
+      });
+    }
+    element.style.setProperty("outline", "3px solid #b91c1c", "important");
+    element.style.setProperty("outline-offset", "3px", "important");
+  };
 
+  const showAndHighlightHumanFields = (fieldAssessments, includeAll = false) => {
+    showOriginalPage();
+    const targets = fieldAssessments
+      .filter(field => includeAll || field.handling !== "safe-to-fill-candidate")
+      .map(field => Array.from(document.querySelectorAll("[data-lotus-id]"))
+        .filter(element => element.getAttribute("data-lotus-id") === field.id))
+      .filter(matches => matches.length === 1)
+      .map(matches => matches[0])
+      .filter(element => isVisible(element));
 
-const ui = trustedDemo
-  ? renderElectricityLookupScreen({
-      onShowOriginal: showOriginalPage,
-      onStop: cleanup,
-      plan: null,
-      planStatus: "loading"
-    })
-  : renderUnsupportedPageScreen({
-      onShowOriginal: showOriginalPage,
-      onStop: cleanup
-    });
+    for (const element of targets) {
+      applyPageHighlight(element);
+    }
+    targets[0]?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
+  const showAndHighlightTarget = targetId => {
+    const matches = Array.from(document.querySelectorAll("[data-lotus-id]"))
+      .filter(element => element.getAttribute("data-lotus-id") === targetId);
+    if (matches.length !== 1 || !isVisibleForAction(matches[0])) return false;
+    showOriginalPage();
+    applyPageHighlight(matches[0]);
+    matches[0].scrollIntoView({ behavior: "smooth", block: "center" });
+    return true;
+  };
+
+  const findSafeSameOriginLink = targetId => {
+    const matches = Array.from(document.querySelectorAll("[data-lotus-id]"))
+      .filter(element => element.getAttribute("data-lotus-id") === targetId);
+    if (matches.length !== 1) return null;
+    const element = matches[0];
+    if (element.tagName !== "A" || !isVisibleForAction(element) || element.hasAttribute("download")) return null;
+    if (element.target && element.target.toLowerCase() !== "_self") return null;
+    const rawHref = element.getAttribute("href");
+    if (!rawHref) return null;
+    let url;
+    try { url = new URL(rawHref, window.location.href); } catch { return null; }
+    if (!["http:", "https:"].includes(url.protocol) || url.origin !== window.location.origin) return null;
+    return {
+      element,
+      href: url.href,
+      label: (element.getAttribute("aria-label") || element.textContent || "Link").trim().slice(0, 120),
+      host: url.host
+    };
+  };
+
+  async function runOpenAIAgentSession(goal, uiController) {
+    const runGeneration = ++agentRunGeneration;
+    activeAgentTask = { goal, uiController };
+    if (!uiController.resumed) {
+      autoReassessmentTimestamps = [];
+      const session = await requestAgentSessionFromWorker("start", goal);
+      if (runGeneration !== agentRunGeneration || !host.isConnected) return;
+      if (!session?.ok) {
+        uiController.setAgentStatus({
+          text: "This task can continue only while Lotus has same-site tab access. The current page can still be assessed.",
+          iconKind: "warning"
+        });
+      }
+    }
+    let currentSnapshot = rawSnapshot;
+    let currentFields = fieldAssessments;
+    let currentHardStops = pageHardStops;
+    let observation = createBrowserObservation(
+      currentSnapshot,
+      currentFields,
+      globalThis.crypto?.randomUUID?.() || `lotus-${Date.now()}`
+    );
+    const history = [];
+    let phase = "assessment";
+
+    const observeCurrentPage = () => {
+      const fresh = collectSnapshotWithPageRestored(inertManager);
+      currentSnapshot = fresh;
+      currentFields = assessFields(fresh.elements);
+      currentHardStops = detectPageHardStops(fresh.elements);
+      latestPageSignature = pageStructureSignature(fresh);
+      observation = createBrowserObservation(
+        fresh,
+        currentFields,
+        globalThis.crypto?.randomUUID?.() || `lotus-${Date.now()}`
+      );
+      return observation;
+    };
+
+    observeCurrentPage();
+
+    for (let turn = 0; turn < 8; turn += 1) {
+      if (!host.isConnected || runGeneration !== agentRunGeneration) return;
+      const response = await requestAgentTurnFromWorker({
+        consent: true,
+        goal,
+        observation,
+        history,
+        phase
+      });
+      if (!host.isConnected || runGeneration !== agentRunGeneration) return;
+      if (!response?.ok) {
+        uiController.setAgentStatus({
+          text: response?.error || "The OpenAI assessment failed. The original page is still available.",
+          iconKind: "warning"
+        });
+        return;
+      }
+      if (response.kind === "message") {
+        uiController.setAgentStatus({ text: response.message || "Assessment complete." });
+        return;
+      }
+      if (response.kind !== "tool_call" || !response.call || typeof response.call.name !== "string") {
+        uiController.setAgentStatus({ text: "The AI returned an unsupported response. Use the original page.", iconKind: "warning" });
+        return;
+      }
+
+      const call = response.call;
+      const argumentsText = JSON.stringify(call.arguments || {});
+      history.push({
+        type: "function_call",
+        call_id: call.call_id,
+        name: call.name,
+        arguments: argumentsText
+      });
+
+      let toolResult;
+      if (call.name === "report_assessment") {
+        const assessment = evaluateSuitability(call.arguments, currentHardStops);
+        uiController.showAssessment(assessment);
+        toolResult = {
+          score: assessment.score,
+          decision: assessment.decision,
+          hard_stops: assessment.hard_stops,
+          evidence: assessment.evidence,
+          concerns: assessment.concerns
+        };
+        phase = assessment.decision;
+        if (assessment.decision === "stop") {
+          uiController.setAgentStatus({
+            text: "Lotus recommends stopping here. Continue directly on the original website.",
+            iconKind: "warning"
+          });
+          return;
+        }
+        uiController.setAgentStatus({
+          text: assessment.decision === "guided-assistance"
+            ? "The page passed local checks. Lotus can guide safe fields; each fill needs confirmation."
+            : "Lotus will provide read-only guidance for this page.",
+          iconKind: assessment.decision === "guided-assistance" ? "info" : "warning"
+        });
+      } else if (call.name === "inspect_current_page") {
+        toolResult = { observation: observeCurrentPage() };
+      } else if (call.name === "inspect_region") {
+        const targetId = call.arguments?.target;
+        const target = currentSnapshot.elements.find(element => element.id === targetId && element.visible);
+        if (!target) {
+          toolResult = { ok: false, message: "The requested element is no longer visible." };
+        } else {
+          const regionElements = currentSnapshot.elements.filter(element =>
+            element.id === target.id || (target.context && element.context === target.context)
+          );
+          toolResult = {
+            observation: createBrowserObservation({
+              ...currentSnapshot,
+              elements: regionElements.slice(0, 40),
+              text_blocks: currentSnapshot.text_blocks
+                .filter(text => target.context && text.includes(target.context))
+                .slice(0, 8)
+            }, currentFields.filter(field => regionElements.some(element => element.id === field.id)), observation.page_token)
+          };
+        }
+      } else if (call.name === "scroll_to") {
+        const targetId = call.arguments?.target;
+        toolResult = showAndHighlightTarget(targetId)
+          ? { ok: true, message: "The original page is visible and the requested control is highlighted. It was not activated." }
+          : { ok: false, message: "The requested target is not uniquely visible." };
+      } else if (call.name === "highlight_human_fields") {
+        showAndHighlightHumanFields(currentFields, currentHardStops.length > 0);
+        toolResult = { ok: true, message: "Personal and uncertain visible fields were highlighted for the user." };
+      } else if (call.name === "propose_fill") {
+        const targetId = call.arguments?.target;
+        const assessment = currentFields.find(field => field.id === targetId);
+        const localAllowed = phase === "guided-assistance" &&
+          currentHardStops.length === 0 &&
+          assessment?.handling === "safe-to-fill-candidate" &&
+          uiController.focusSafeField(targetId);
+        toolResult = localAllowed
+          ? { ok: true, message: "The safe-field input is focused in Lotus. The user must supply the value and confirm it." }
+          : { ok: false, message: "Local policy did not allow this field. It was not filled." };
+      } else if (call.name === "propose_navigation") {
+        const targetId = call.arguments?.target;
+        const target = findSafeSameOriginLink(targetId);
+        if (!target || phase === "stop") {
+          uiController.setAgentStatus({ text: "Lotus blocked that link. It is no longer visible or does not stay on this site.", iconKind: "warning" });
+          return;
+        }
+        uiController.showNavigationProposal({
+          label: target.label || "Unnamed link",
+          host: target.host,
+          explanation: call.arguments?.explanation || "This link may help with your task.",
+          onConfirm: () => {
+            const current = findSafeSameOriginLink(targetId);
+            if (!current || current.href !== target.href) return false;
+            window.location.assign(current.href);
+            return true;
+          }
+        });
+        uiController.setAgentStatus({ text: "Review the suggested link. Lotus will navigate only after you choose Open this page." });
+        return;
+      } else if (call.name === "finish_turn") {
+        toolResult = { ok: true, message: "The user-facing message was displayed." };
+        uiController.setAgentStatus({ text: call.arguments?.message || "Lotus finished this step." });
+      } else {
+        uiController.setAgentStatus({ text: "Lotus blocked an unsupported AI tool request.", iconKind: "warning" });
+        return;
+      }
+
+      if (call.name === "finish_turn") return;
+      history.push({
+        type: "function_call_output",
+        call_id: call.call_id,
+        output: JSON.stringify(toolResult)
+      });
+      if (history.length > 24) {
+        uiController.setAgentStatus({ text: "Lotus reached the page-inspection limit for this turn. Review the original page." });
+        return;
+      }
+    }
+    uiController.setAgentStatus({ text: "Lotus reached the inspection limit. Review the original page before continuing.", iconKind: "warning" });
+  }
+
+  const trustedDemoPortal = isTrustedDemoPortal(snapshot);
+  const fieldAssessments = assessFields(rawSnapshot.elements);
+  const pageHardStops = detectPageHardStops(rawSnapshot.elements);
+  const ui = trustedDemoPortal
+    ? renderElectricityLookupScreen({
+        onShowOriginal: showOriginalPage,
+        onStop: cleanup
+      })
+    : renderReadOnlyPagePreview({
+        snapshot: rawSnapshot,
+        fields: fieldAssessments,
+        pageHardStops,
+        onShowOriginal: showOriginalPage,
+        onStop: cleanup,
+        onHighlightHumanFields: () => showAndHighlightHumanFields(fieldAssessments, pageHardStops.length > 0),
+        onStartAgent: runOpenAIAgentSession,
+        onConfirmFill: async entries => {
+          const result = await executeSafeCandidateFills(
+            entries,
+            collectSnapshotWithPageRestored(inertManager),
+            inertManager,
+            pageStructureSignature(rawSnapshot)
+          );
+          if (result?.ok) schedulePageReassessment();
+          return result;
+        }
+      });
 
   host._lotusCleanup = cleanup;
   shadow.append(style, ui.screen);
   shadow.addEventListener("keydown", onShadowKeyDown);
   document.addEventListener("focusin", onDocumentFocusIn, true);
   document.documentElement.append(host);
-    inertManager.apply();
+  inertManager.apply();
   ui.card.focus({ preventScroll: true });
 
-  if (trustedDemo) {
-    const { plan, status } =
-      await fetchScreenPlan(snapshot);
+  requestAgentSessionFromWorker("get").then(result => {
+    if (host.isConnected && result?.ok && result.session) {
+      ui.setResumableSession?.(result.session);
+    }
+  });
 
-    if (
-      !host.isConnected ||
-      document.getElementById(hostId) !== host
-    ) {
+  let observedHref = window.location.href;
+  let latestPageSignature = pageStructureSignature(rawSnapshot);
+  const schedulePageReassessment = () => {
+    if (!activeAgentTask || reassessmentTimer) return;
+    reassessmentTimer = window.setTimeout(() => {
+      reassessmentTimer = null;
+      if (!activeAgentTask || !host.isConnected) return;
+      const now = Date.now();
+      autoReassessmentTimestamps = autoReassessmentTimestamps.filter(timestamp => now - timestamp < 60_000);
+      if (autoReassessmentTimestamps.length >= 6) {
+        activeAgentTask.uiController.setAgentStatus({
+          text: "Lotus paused automatic reassessment after frequent page changes. Review the page and select Assess this page to continue.",
+          iconKind: "warning"
+        });
+        return;
+      }
+      autoReassessmentTimestamps.push(now);
+      const { goal, uiController } = activeAgentTask;
+      runOpenAIAgentSession(goal, { ...uiController, resumed: true });
+    }, 600);
+  };
+
+  routeWatch = window.setInterval(() => {
+    if (!host.isConnected) {
+      window.clearInterval(routeWatch);
       return;
     }
+    const currentHref = window.location.href;
+    if (currentHref === observedHref) return;
+    const previous = new URL(observedHref);
+    const current = new URL(currentHref);
+    observedHref = currentHref;
+    if (current.origin !== previous.origin) {
+      cleanup();
+      return;
+    }
+    latestPageSignature = "";
+    schedulePageReassessment();
+  }, 750);
 
-    ui.applyScreenPlan(plan, status);
+  pageMutationObserver = new MutationObserver(records => {
+    const relevantChange = records.some(record => {
+      const mutationTarget = record.target.nodeType === Node.ELEMENT_NODE
+        ? record.target
+        : record.target.parentElement;
+      if (mutationTarget?.closest?.("#lotus-extension-host")) return false;
+      if (record.type === "childList") {
+        const changedNodes = [...record.addedNodes, ...record.removedNodes];
+        if (changedNodes.length && changedNodes.every(node =>
+          node.nodeType === Node.ELEMENT_NODE &&
+          (node.id === "lotus-extension-host" || node.closest?.("#lotus-extension-host"))
+        )) return false;
+      }
+      return true;
+    });
+    if (!relevantChange) return;
+    const fresh = collectSnapshotWithPageRestored(inertManager);
+    const signature = pageStructureSignature(fresh);
+    if (signature === latestPageSignature) return;
+    latestPageSignature = signature;
+    schedulePageReassessment();
+  });
+  pageMutationObserver.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: ["aria-label", "aria-labelledby", "aria-describedby", "aria-expanded", "aria-pressed", "aria-disabled", "disabled", "hidden", "href", "placeholder", "title", "type"]
+  });
+
+  if (trustedDemoPortal) {
+    setBannerState(ui.statusBanner, {
+      visible: true,
+      text: "Connecting to the local Lotus demo plan...",
+      loading: true
+    });
+
+    requestPlanFromWorker(snapshot).then(result => {
+      if (!host.isConnected) return;
+      if (!result?.ok) {
+        setBannerState(ui.statusBanner, {
+          visible: true,
+          text: result?.error || "The plan could not be loaded. Show the original page to continue.",
+          iconKind: "warning"
+        });
+        return;
+      }
+
+      try {
+        renderServerPlan(ui, result.plan, snapshot, inertManager);
+      } catch (error) {
+        setBannerState(ui.statusBanner, {
+          visible: true,
+          text: `${error.message} Showing the local starter screen instead.`,
+          iconKind: "warning"
+        });
+      }
+    }).catch(() => {
+      if (!host.isConnected) return;
+      setBannerState(ui.statusBanner, {
+        visible: true,
+        text: "The plan could not be loaded. Show the original page to continue.",
+        iconKind: "warning"
+      });
+    });
   }
 })();

@@ -6,7 +6,7 @@
 **Related Issue:** #1
 **Pull Request:** #5
 
-**Status:** Implementation-guide and shared-contract reviews completed. Standalone safety modules and all 33 repository checks are documented. Browser integration remains with the extension implementation.
+**Status:** Safety review, browser integration, and automated end-to-end verification are complete for the narrow local demo flow. Manual Chrome review remains.
 
 ## 1. Sensitive Field Values
 
@@ -184,8 +184,8 @@ The repository has no production extension bundle/type-check command yet. The sa
 
 | Metric | Result |
 |---|---|
-| Total automated checks | 33 |
-| Passed | 33 |
+| Total automated checks | 40 |
+| Passed | 40 |
 | Failed | 0 |
 | Test success rate | 100% |
 
@@ -196,7 +196,9 @@ The repository has no production extension bundle/type-check command yet. The sa
 | Safety and privacy assertions | 16 | PASS |
 | Server request/response cases | 8 | PASS |
 | Portal lookup cases | 4 | PASS |
-| Overlay behavior cases | 5 | PASS |
+| Overlay behavior cases | 7 | PASS |
+| Background worker cases | 4 | PASS |
+| Snapshot-to-confirmed-fill integration | 1 | PASS |
 
 ### Test Execution Command
 
@@ -204,34 +206,26 @@ Run all checks from the repository root:
 
     npm test
 
-Individual suites can be run with `npm run test:safety`, `npm run test:server`, `npm run test:portal`, or `npm run test:overlay`.
+Individual suites can be run with `npm run test:safety`, `npm run test:server`, `npm run test:portal`, `npm run test:overlay`, `npm run test:background`, or `npm run test:integration`.
 
-The repository test command completed successfully: 33 automated checks passed and 0 failed. These checks cover the standalone safety utilities, the local server, the mock portal, and the overlay behavior. They do not replace manual Chrome testing or end-to-end extension/server integration. GitHub Actions testing has not been configured.
+The repository test command completed successfully: 40 automated checks passed and 0 failed. The integration test exercises a sanitized snapshot through the service-worker request and real local plan handler, then confirms a single field fill and verifies the updated snapshot without submitting the form. This is automated DOM integration, not a manual Chrome release check. GitHub Actions testing has not been configured.
 
 ## 9. Integration Requirements
 
 ### Member 3 - Chrome Extension
 
-- Call sanitizeSnapshot() before sending snapshots to the planning server.
-- Provide trusted, non-sensitive static text allowlists.
-- Generate non-sensitive and unique element IDs.
-- Maintain trusted browser-side action approval rules.
-- Call validateAction() before executing website actions.
-- Use current, unsanitised local element metadata for safety validation without transmitting sensitive values.
-- Revalidate the live DOM immediately before execution.
-- Stop execution if an element has changed or disappeared.
-- Enforce explicit user confirmation.
-- Restrict execution to the approved fictional demo portal.
-- Provide original-page handoff and stop controls.
+- Sanitizes snapshots before the service worker sends them to the local plan endpoint.
+- Generates element IDs and keeps local DOM metadata in the browser.
+- Restricts endpoint calls and filling to the fictional demo portal.
+- Validates the returned plan against the current snapshot and visible field.
+- Requires the user to confirm before filling; rechecks the target and verifies the result.
+- Provides original-page handoff and stop controls.
+- The narrow tested executor supports one text-field fill only; it does not submit forms or automate other action types.
 
 ### Member 4 - Planning Server
 
-- Accept only the required sanitised snapshot information.
-- Do not store or log sensitive information.
-- Use fictional demo data.
-- Return the fixed Day 1 screen plan.
-- Do not request sensitive field values.
-- Do not initiate real payments or authentication actions.
+- The local `POST /plan` endpoint accepts the sanitized snapshot and returns the fixed fictional demo plan.
+- It does not log/store request bodies, request field values, or perform LLM/payment/authentication work.
 
 ## 10. Known Limitations
 
@@ -241,9 +235,8 @@ The current implementation is a Day 1 prototype.
 - Element IDs must be generated safely by the extension.
 - Keyword-based restricted-action detection cannot guarantee complete safety.
 - Action approvals must come from trusted browser-side rules.
-- The validator returns a confirmation requirement but does not itself display or enforce a confirmation interface.
-- Live DOM revalidation must be implemented by the action executor.
-- The standalone functions have not yet been verified through complete browser-to-server integration.
+- The integration is restricted to a single confirmed text-field fill on the local demo portal; other action types remain unsupported.
+- Automated integration uses a DOM test environment; manual Chrome, keyboard/screen-reader, and visual checks remain.
 - The implementation is not approved for arbitrary real-world websites or real financial transactions.
 
 Passing the automated checks does not establish complete browser security.
@@ -256,7 +249,7 @@ Reviewed the supplied `Sugama Implementation Guide.docx` sections against `exten
 
 - The `SnapshotElement` contract carries an ID, role, accessible name, field type, optional value/options, visibility and context. `Snapshot` carries URL, title, elements and text blocks. These cover the guide's core snapshot fields.
 - The sanitizer removes input values and raw URLs, drops hidden elements, and allowlists text. This is stricter than the guide's minimum privacy requirement and is appropriate for the fictional Day 1 flow.
-- The guide also calls for table-row text, compact snapshots, truncation, and stable IDs attached to DOM elements. Those are snapshot-collector responsibilities and are not implemented by the standalone sanitizer.
+- The guide also calls for table-row text and compact snapshots; the current collector is intentionally limited to the first demo slice. It assigns IDs to supported visible controls and the sanitizer filters the collected snapshot.
 - The guide names the DOM attribute `data-sugama-id`; this project uses the rebranded `data-lotus-id` convention. The extension implementation must use the same stable ID in the snapshot and live DOM.
 
 ### Section 4.3 — Planning
@@ -268,17 +261,17 @@ Reviewed the supplied `Sugama Implementation Guide.docx` sections against `exten
 ### Section 4.5 — Action executor
 
 - The shared `Action` type covers fill, click, select and check. `validateAction()` checks unique visible targets, approved operations, target roles/options and restricted actions, then requires confirmation.
-- The guide additionally requires native input setters/events, scrolling/highlighting, waiting for DOM changes, re-snapshotting and verifying each action. Those belong to the executor and are not implemented by these standalone safety modules; do not describe them as complete until Member 3 integrates them.
+- The demo executor uses the native input setter and dispatches input/change events, scrolls/highlights the target, waits for DOM settling, re-snapshots and verifies the field. It supports only the one confirmed text fill; the shared validator remains the baseline for future action types.
 
 ### Section 4.7 — Safety and trust
 
 - The validator uses a trusted browser-side approval map and blocks irreversible and never-automate actions for Day 1. The sanitizer omits values and raw URLs. The notes correctly require human confirmation and handoff for authentication and payment steps.
 - The guide warns that page text is untrusted and prompt injection is reduced, not eliminated. There is no LLM in the Day 1 flow; if one is added later, schema checks, known-ID checks, browser-derived risk and human confirmation remain required.
-- The current keyword checks are defense in depth, not a complete classifier. Keep the prototype restricted to the fictional portal; never claim the rules make arbitrary websites safe.
+- The current keyword checks are defense in depth, not a complete classifier. Keep actions restricted to the fictional portal; the generic outline is read-only and does not make arbitrary websites safe to automate.
 
 ### Contract decision
 
-No immediate contract shape change requested for Day 1. Preserve the existing shared types and enforce privacy, target membership and risk rules at runtime. The main implementation gap is wiring the sanitizer and validator into the content-script request/action paths.
+No immediate contract shape change requested for Day 1. Preserve the existing shared types and enforce privacy, target membership and risk rules at runtime. The sanitizer and action checks are connected to the first demo request/fill path; additional action types remain out of scope.
 
 ## 12. Handoff Status (Coordination, Not a PR Gate)
 
@@ -286,10 +279,10 @@ No immediate contract shape change requested for Day 1. Preserve the existing sh
 |---|---|---|
 | Member 1 | Safety and contract review | Guide and contract review documented |
 | Member 2 | Overlay screen specification | Separate deliverable in `docs/DAY1_OVERLAY_SPEC.md` |
-| Member 3 | Chrome extension integration | Must wire these modules into the browser flow |
-| Member 4 | Mock portal and planning server | Use the agreed `POST /plan` request/response contract |
+| Member 3 | Chrome extension integration | Sanitized request, plan validation/render, confirmed single-field fill implemented; manual browser review remains |
+| Member 4 | Mock portal and planning server | Fixed local `POST /plan` stub integrated and exercised end to end |
 
-Sharing the safety note with Members 3 and 4 is a useful handoff. Their acknowledgement is a coordination check, not a requirement for approving this documentation PR. Integration and end-to-end verification remain separate work.
+Sharing the safety note with Members 3 and 4 is a useful handoff. Their acknowledgement is a coordination check, not a requirement for approving this documentation PR. Automated integration is covered; manual browser review remains.
 
 ## 13. Final Completion Checklist
 
@@ -304,22 +297,23 @@ Sharing the safety note with Members 3 and 4 is a useful handoff. Their acknowle
 - [x] Implemented action safety validator.
 - [x] Created automated safety tests.
 - [x] Added a reproducible repository test command.
-- [x] Passed all 33 automated checks (16 safety, 8 server, 4 portal, 5 overlay).
+- [x] Passed all 40 automated checks (16 safety, 8 server, 4 portal, 7 overlay, 4 worker, 1 integration).
 - [x] Uploaded code to GitHub.
 - [x] Created Pull Request #5.
 - [x] Completed implementation guide review for sections 4.2, 4.3, 4.5 and 4.7.
 - [x] Documented handoff rules for Members 3 and 4 (acknowledgement is not a PR gate).
-- [ ] Verified live extension integration.
+- [x] Verified automated snapshot-to-server-to-confirmed-fill integration.
+- [ ] Verified live extension manually in Chrome and with assistive technology.
 - [ ] Completed final pull request review.
 
 ## 14. Conclusion
 
 The Day 1 safety documentation draft, shared contract review, standalone privacy sanitizer, action safety validator and automated functional tests have been completed.
 
-All 33 automated checks currently pass. Live browser-to-server integration remains pending Member 3's snapshot and action-execution work.
+All 40 automated checks pass, including automated browser-worker-server-fill integration. Live Chrome and assistive-technology review remain.
 
 The existing shared TypeScript contracts remain unchanged.
 
-The documentation and guide-review portion of Member 1's assignment is complete. Browser integration and the final group demo remain separate follow-up work.
+The documentation and guide-review portion of Member 1's assignment is complete. The integrated prototype still needs manual browser review and the final group demo.
 
-Full browser safety enforcement remains pending integration and end-to-end verification.
+This remains a constrained prototype; the generic real-site outline is read-only. Passing automated checks does not establish safety for actions on arbitrary websites.

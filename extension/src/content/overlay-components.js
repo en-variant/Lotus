@@ -544,15 +544,55 @@ export function renderScreenPlanComponents(components) {
         const { container, input } = createField({
           id: `lotus-field-${bind}`,
           label: String(comp.label ?? ""),
-          required: false,
+          required: true,
           tagText: "",
-          inputType: "text",
+          inputType: comp.input === "number" ? "number" : "text",
           inputMode: comp.input === "number" ? "numeric" : undefined
         });
         // Keep field values strictly in local Map memory; never transmit or execute unvalidated actions.
         input.addEventListener("input", () => {
           values.set(bind, input.value);
         });
+        fragment.append(container);
+        break;
+      }
+      case "choice": {
+        const bind = validateFieldBinding(comp.bind, seenBindings);
+        const options = Array.isArray(comp.options)
+          ? comp.options.filter(option => typeof option === "string")
+          : [];
+        if (!bind || options.length === 0) {
+          rejected.push({
+            index,
+            type: "choice",
+            reason: "Missing, duplicate, or invalid choice binding/options."
+          });
+          return;
+        }
+        seenBindings.add(bind);
+        values.set(bind, "");
+
+        const container = document.createElement("div");
+        container.className = "field lotus-field";
+        const label = document.createElement("label");
+        label.htmlFor = `lotus-choice-${bind}`;
+        label.textContent = String(comp.label ?? "");
+        const select = document.createElement("select");
+        select.id = `lotus-choice-${bind}`;
+        select.className = "lotus-input";
+        select.required = true;
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Choose an option";
+        select.append(placeholder);
+        for (const optionText of options) {
+          const option = document.createElement("option");
+          option.value = optionText;
+          option.textContent = optionText;
+          select.append(option);
+        }
+        select.addEventListener("change", () => values.set(bind, select.value));
+        container.append(label, select);
         fragment.append(container);
         break;
       }
@@ -893,45 +933,462 @@ return {
 }
 
 /**
- * Build the safe notice screen shown on unsupported websites without collecting any data.
- * @param {{ onShowOriginal: () => void, onStop: () => void }} options
+ * Render a local page guide for a page outside the demo portal.
+ * Page strings are inserted only as text; OpenAI receives bounded observations only after consent.
+ * @param {{ snapshot: { title: string, elements: Array<Record<string, any>>, text_blocks: string[] }, onShowOriginal: () => void, onStop: () => void }} options
  */
-export function renderUnsupportedPageScreen({ onShowOriginal, onStop }) {
+export function renderReadOnlyPagePreview({
+  snapshot,
+  fields = [],
+  pageHardStops = [],
+  onShowOriginal,
+  onStop,
+  onHighlightHumanFields,
+  onStartAgent,
+  onConfirmFill
+}) {
   const shell = createOverlayShell({
     brandName: "Lotus",
-    badgeText: "Guided View",
+    badgeText: "Local page guide",
     titleId: "lotus-title",
     onShowOriginal,
     onStop
   });
 
-  const heading = createHeading("Page Not Supported Yet", {
+  const heading = createHeading("A simpler view of this page", {
     id: "lotus-title",
     level: 1
   });
-
   const intro = createExplainer(
-    "Lotus currently supports only the trusted local fictional electricity demo portal. No account information is collected on this website."
+    "Lotus can inspect this page with OpenAI after you agree. Page labels and visible text may include personal information; form values are never sent."
   );
 
+  const pageTitle = document.createElement("p");
+  pageTitle.className = "lotus-preview-page-title";
+  pageTitle.textContent = (snapshot.title || "Untitled page").slice(0, 160);
+
+  const headings = snapshot.elements
+    .filter(element => element.role === "heading" && element.name.trim())
+    .map(element => element.name.trim())
+    .filter((name, index, all) => all.indexOf(name) === index)
+    .slice(0, 8);
+
+  const sectionTitle = createHeading("Page sections", { level: 2 });
+  const sectionList = document.createElement("ul");
+  sectionList.className = "lotus-preview-list";
+  if (headings.length) {
+    for (const name of headings) {
+      const item = document.createElement("li");
+      item.textContent = name.slice(0, 120);
+      sectionList.append(item);
+    }
+  } else {
+    const item = document.createElement("li");
+    item.textContent = "No visible section headings were found.";
+    sectionList.append(item);
+  }
+
+  const controlCounts = snapshot.elements.reduce((counts, element) => {
+    if (["button", "link", "text-input", "select", "checkbox", "radio"].includes(element.role)) {
+      counts[element.role] = (counts[element.role] || 0) + 1;
+    }
+    return counts;
+  }, {});
+  const controlSummary = document.createElement("p");
+  controlSummary.className = "lotus-preview-summary";
+  controlSummary.textContent = [
+    `${controlCounts.button || 0} buttons`,
+    `${controlCounts.link || 0} links`,
+    `${controlCounts["text-input"] || 0} text fields`,
+    `${controlCounts.select || 0} menus`
+  ].join(" · ");
+
+  const agentSection = document.createElement("section");
+  agentSection.className = "lotus-agent-section";
+  const agentHeading = createHeading("Ask Lotus to assess this task", { level: 2 });
+  const goalField = createField({
+    id: "lotus-agent-goal",
+    label: "What do you want to do on this website?",
+    placeholder: "Describe your task",
+    helpId: "lotus-agent-goal-help",
+    helpText: "Do not include passwords, account numbers, or other personal details.",
+    autocomplete: "off"
+  });
+  const consentRow = document.createElement("div");
+  consentRow.className = "lotus-personal-data-check";
+  const consentInput = document.createElement("input");
+  consentInput.type = "checkbox";
+  consentInput.id = "lotus-agent-consent";
+  const consentLabel = document.createElement("label");
+  consentLabel.htmlFor = consentInput.id;
+  consentLabel.textContent = "I agree to send my task and visible page text and labels to OpenAI during this task session, including after same-site page changes. Lotus excludes field values and the page URL; visible text may still contain personal details. Stop Lotus to end the session.";
+  consentRow.append(consentInput, consentLabel);
+  const startAgentButton = createButton({
+    id: "lotus-start-agent",
+    label: "Assess this page",
+    variant: "primary",
+    type: "submit"
+  });
+  const agentForm = document.createElement("form");
+  agentForm.id = "lotus-agent-form";
+  agentForm.noValidate = true;
+  agentForm.append(goalField.container, consentRow, startAgentButton);
+  const resumeAgentButton = createButton({
+    id: "lotus-resume-agent",
+    label: "Resume same-site task",
+    variant: "secondary",
+    onClick: event => {
+      if (globalThis.chrome?.runtime?.id && !event.isTrusted) return;
+      return startAgent(goalField.input.value.trim(), true);
+    }
+  });
+  resumeAgentButton.hidden = true;
+  const agentStatus = createBanner({
+    id: "lotus-agent-status",
+    variant: "status",
+    role: "status",
+    ariaLive: "polite",
+    hidden: true
+  });
+  const assessmentResult = document.createElement("section");
+  assessmentResult.id = "lotus-assessment-result";
+  assessmentResult.setAttribute("aria-live", "polite");
+  const navigationProposal = document.createElement("section");
+  navigationProposal.id = "lotus-navigation-proposal";
+  navigationProposal.className = "lotus-navigation-proposal";
+  navigationProposal.hidden = true;
+  const safeFillSection = document.createElement("section");
+  safeFillSection.className = "lotus-safe-fields-area";
+  safeFillSection.hidden = true;
+  agentSection.append(agentHeading, agentForm, resumeAgentButton, agentStatus, assessmentResult, navigationProposal, safeFillSection);
+
+  const setAgentStatus = ({ visible = true, text = "", loading = false, iconKind = "info" }) => {
+    setBannerState(agentStatus, { visible, text, loading, iconKind });
+  };
+  const showAssessment = assessment => {
+    navigationProposal.hidden = true;
+    navigationProposal.replaceChildren();
+    assessmentResult.replaceChildren();
+    const title = createHeading(`Website suitability: ${assessment.score}/100`, { level: 3 });
+    const disposition = document.createElement("p");
+    disposition.className = "lotus-preview-summary";
+    disposition.textContent = assessment.decision === "guided-assistance" && candidateFields.length
+      ? "Proceed with guided assistance. Each fill still requires your confirmation."
+      : assessment.decision === "guided-assistance"
+        ? "This page is suitable for guidance, but no field passed Lotus's local safe-fill rules. Continue on the original page."
+      : assessment.decision === "read-only"
+        ? "Read-only guidance only. Lotus will not fill fields on this page."
+        : "Stop. Complete this task on the original website.";
+    const scoreList = document.createElement("ul");
+    scoreList.className = "lotus-preview-list";
+    for (const [label, score] of [
+      ["Page clarity", assessment.dimensions.page_clarity],
+      ["Task fit", assessment.dimensions.task_fit],
+      ["Target reliability", assessment.dimensions.target_reliability],
+      ["Safe assistability", assessment.dimensions.safe_assistability]
+    ]) {
+      const item = document.createElement("li");
+      item.textContent = `${label}: ${score}/25`;
+      scoreList.append(item);
+    }
+    assessmentResult.append(title, disposition, scoreList);
+    if (assessment.hard_stops.length) {
+      const stops = document.createElement("p");
+      stops.textContent = `Local safety stops: ${assessment.hard_stops.join(", ")}`;
+      assessmentResult.append(stops);
+    }
+    for (const evidence of [...assessment.evidence, ...assessment.concerns].slice(0, 8)) {
+      const item = document.createElement("p");
+      item.textContent = evidence;
+      assessmentResult.append(item);
+    }
+    safeFillSection.hidden = assessment.decision !== "guided-assistance" || pageHardStops.length > 0 || candidateFields.length === 0;
+  };
+
+  const showNavigationProposal = ({ label, host, explanation, onConfirm }) => {
+    navigationProposal.replaceChildren();
+    navigationProposal.hidden = false;
+    const heading = createHeading("Lotus suggests a next page", { level: 3 });
+    const description = document.createElement("p");
+    description.textContent = `${explanation} Link: “${label}” on ${host}. Lotus checked that it stays on this site.`;
+    const confirmButton = createButton({
+      id: "lotus-confirm-navigation",
+      label: "Open this page",
+      variant: "primary",
+      onClick: event => {
+        if (globalThis.chrome?.runtime?.id && !event.isTrusted) return;
+        if (onConfirm?.()) setAgentStatus({ text: "Opening the page. Resume the Lotus task after it loads." });
+        else setAgentStatus({ text: "The link changed or is no longer safe. Lotus did not open it.", iconKind: "warning" });
+      }
+    });
+    navigationProposal.append(heading, description, confirmButton);
+  };
+
+  const candidateFields = pageHardStops.length
+    ? []
+    : fields.filter(field => field.handling === "safe-to-fill-candidate");
+  const humanFields = pageHardStops.length
+    ? fields
+    : fields.filter(field => field.handling !== "safe-to-fill-candidate");
+  const fieldArea = document.createElement("section");
+  fieldArea.className = "lotus-preview-fields";
+  const fieldInputsForFocus = [];
+
+  if (pageHardStops.length) {
+    const stopNotice = createBanner({
+      id: "lotus-local-hard-stop",
+      variant: "warning",
+      role: "alert"
+    });
+    setBannerState(stopNotice, {
+      visible: true,
+      text: "Lotus detected a login, verification, payment, or irreversible-action boundary. It will not fill fields on this page.",
+      iconKind: "warning"
+    });
+    fieldArea.append(stopNotice);
+  }
+
+  if (candidateFields.length) {
+    const safeHeading = createHeading("Task fields Lotus may help fill", { level: 2 });
+    const safeExplanation = createExplainer(
+      "Only fields with clear task labels are offered here. Enter the value yourself; Lotus does not send it to an AI service."
+    );
+    const fillForm = document.createElement("form");
+    fillForm.id = "lotus-safe-fields-form";
+    fillForm.noValidate = true;
+    const fieldInputs = fieldInputsForFocus;
+    candidateFields.slice(0, 8).forEach((field, index) => {
+      const fieldId = `lotus-safe-value-${index + 1}`;
+      const built = createField({
+        id: fieldId,
+        label: field.name.slice(0, 100),
+        inputType: field.type === "number" ? "number" : "text",
+        placeholder: "Enter the value here",
+        helpId: `${fieldId}-help`,
+        helpText: "This value stays in this browser tab and is used only after you confirm."
+      });
+      built.input.dataset.targetId = field.id;
+      built.input.dataset.targetName = field.name;
+      fieldInputs.push(built.input);
+      fillForm.append(built.container);
+    });
+
+    const reviewButton = createButton({
+      id: "lotus-review-safe-fills",
+      label: "Review fields to fill",
+      variant: "primary",
+      type: "submit"
+    });
+    fillForm.append(reviewButton);
+
+    const confirmation = document.createElement("section");
+    confirmation.className = "lotus-confirmation-card";
+    confirmation.setAttribute("role", "alertdialog");
+    confirmation.setAttribute("aria-labelledby", "lotus-safe-confirm-title");
+    confirmation.hidden = true;
+    const confirmationHeading = createHeading("Confirm these fills", {
+      id: "lotus-safe-confirm-title",
+      level: 2
+    });
+    const confirmationNote = document.createElement("p");
+    confirmationNote.textContent = "Lotus will not click Submit. Some websites may react when a field changes, so review the original page afterward.";
+    const confirmationList = document.createElement("ul");
+    confirmationList.className = "lotus-preview-list";
+    const confirmButton = createButton({
+      id: "lotus-confirm-safe-fills",
+      label: "Confirm and fill",
+      variant: "primary"
+    });
+    const backButton = createButton({
+      id: "lotus-cancel-safe-fills",
+      label: "Go back",
+      variant: "secondary"
+    });
+    const personalDataCheck = document.createElement("div");
+    personalDataCheck.className = "lotus-personal-data-check";
+    const personalDataInput = document.createElement("input");
+    personalDataInput.type = "checkbox";
+    personalDataInput.id = "lotus-no-personal-data-check";
+    const personalDataLabel = document.createElement("label");
+    personalDataLabel.htmlFor = personalDataInput.id;
+    personalDataLabel.textContent = "I confirm these values do not contain personal or sensitive information.";
+    personalDataCheck.append(personalDataInput, personalDataLabel);
+    confirmButton.disabled = true;
+    personalDataInput.addEventListener("change", () => {
+      confirmButton.disabled = !personalDataInput.checked;
+    });
+    confirmation.append(confirmationHeading, confirmationNote, confirmationList, personalDataCheck, confirmButton, backButton);
+
+    const fillStatus = createBanner({
+      id: "lotus-safe-fill-status",
+      variant: "status",
+      role: "status",
+      ariaLive: "polite",
+      hidden: true
+    });
+    let pendingEntries = [];
+
+    fillForm.addEventListener("submit", event => {
+      event.preventDefault();
+      pendingEntries = fieldInputs
+        .filter(input => input.value.trim())
+        .map(input => ({
+          targetId: input.dataset.targetId,
+          expectedName: input.dataset.targetName,
+          value: input.value.trim()
+        }));
+      if (!pendingEntries.length) {
+        setBannerState(fillStatus, {
+          visible: true,
+          text: "Enter a value in at least one task field first.",
+          iconKind: "warning"
+        });
+        return;
+      }
+
+      confirmationList.replaceChildren();
+      for (const entry of pendingEntries) {
+        const item = document.createElement("li");
+        item.textContent = entry.expectedName;
+        confirmationList.append(item);
+      }
+      fillForm.hidden = true;
+      confirmation.hidden = false;
+      confirmButton.focus();
+    });
+
+    backButton.addEventListener("click", () => {
+      confirmation.hidden = true;
+      fillForm.hidden = false;
+      personalDataInput.checked = false;
+      confirmButton.disabled = true;
+      fieldInputs.find(input => input.value.trim())?.focus();
+    });
+
+    confirmButton.addEventListener("click", async event => {
+      if (globalThis.chrome?.runtime?.id && !event.isTrusted) return;
+      confirmButton.disabled = true;
+      setButtonLoading(confirmButton, true, "Filling fields...");
+      let result;
+      try {
+        result = await onConfirmFill(pendingEntries);
+      } catch {
+        result = {
+          ok: false,
+          message: "Lotus could not complete the fill. Check the original page and try there if needed."
+        };
+      }
+      confirmation.hidden = true;
+      fillForm.hidden = false;
+      for (const input of fieldInputs) input.value = "";
+      personalDataInput.checked = false;
+      confirmButton.disabled = true;
+      pendingEntries = [];
+      setButtonLoading(confirmButton, false, "Confirm and fill");
+      setBannerState(fillStatus, {
+        visible: true,
+        text: result.message,
+        iconKind: result.ok ? "info" : "warning"
+      });
+      fillStatus.setAttribute("tabindex", "-1");
+      fillStatus.focus();
+    });
+
+    safeFillSection.append(safeHeading, safeExplanation, fillForm, confirmation, fillStatus);
+  }
+
+  const humanHeading = createHeading("Fields for you to complete", { level: 2 });
+  const humanList = document.createElement("ul");
+  humanList.id = "lotus-human-only-fields";
+  humanList.className = "lotus-preview-list";
+  if (humanFields.length) {
+    humanFields.slice(0, 8).forEach(field => {
+      const item = document.createElement("li");
+      item.textContent = `${field.name.slice(0, 100)} — ${field.handling === "human-only" ? "personal or sensitive" : "needs your review"}`;
+      humanList.append(item);
+    });
+  } else {
+    const item = document.createElement("li");
+    item.textContent = "No personal or uncertain fields were found in the visible form controls.";
+    humanList.append(item);
+  }
+
+  const highlightButton = humanFields.length
+    ? createButton({
+        id: "lotus-highlight-human-fields",
+        label: "Show page and highlight these fields",
+        variant: "secondary",
+        onClick: onHighlightHumanFields
+      })
+    : null;
+  fieldArea.append(humanHeading, humanList);
+  if (highlightButton) fieldArea.append(highlightButton);
+
+  const focusSafeField = targetId => {
+    if (safeFillSection.hidden) return false;
+    const input = fieldInputsForFocus.find(candidate => candidate.dataset.targetId === targetId);
+    if (!input) return false;
+    input.scrollIntoView({ behavior: "smooth", block: "center" });
+    input.focus();
+    return true;
+  };
+
+  async function startAgent(goal, resumed = false) {
+    if (!goal || (!resumed && !consentInput.checked)) {
+      setAgentStatus({
+        text: !goal ? "Describe your task first." : "Agree to send the page information before starting the assessment.",
+        iconKind: "warning"
+      });
+      return;
+    }
+    assessmentResult.replaceChildren();
+    safeFillSection.hidden = true;
+    setButtonLoading(startAgentButton, true, "Assessing page...");
+    setAgentStatus({ text: "Sending a bounded page observation to OpenAI...", loading: true });
+    try {
+      if (typeof onStartAgent !== "function") {
+        throw new Error("The OpenAI agent connection is not available.");
+      }
+      await onStartAgent(goal, { setAgentStatus, showAssessment, showNavigationProposal, focusSafeField, resumed });
+    } catch {
+      setAgentStatus({
+        text: "Lotus could not finish the assessment. Use the original page or try again.",
+        iconKind: "warning"
+      });
+    } finally {
+      setButtonLoading(startAgentButton, false);
+      consentInput.checked = false;
+    }
+  }
+
+  agentForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (globalThis.chrome?.runtime?.id && !event.isTrusted) return;
+    await startAgent(goalField.input.value.trim());
+  });
+
+  const setResumableSession = session => {
+    if (!session || typeof session.goal !== "string") return;
+    goalField.input.value = session.goal;
+    resumeAgentButton.hidden = false;
+    setAgentStatus({ text: "A Lotus task session is available for this site. Resume to reassess this page." });
+  };
+
   const notice = createBanner({
-    id: "unsupported-notice",
+    id: "lotus-read-only-notice",
     variant: "warning",
     role: "note"
   });
-  notice.classList.add("lotus-demo-notice");
   setBannerState(notice, {
     visible: true,
-    text: "Use \"Show original page\" to return to this website directly, or \"Stop Lotus\" to close this overlay.",
+    text: pageHardStops.length
+      ? "Lotus will not fill, click, or submit this page. Use the original site directly."
+      : "Lotus will not click or submit the website. Personal and uncertain fields stay for you to complete on the original page.",
     iconKind: "warning"
   });
 
-  shell.body.append(heading, intro, notice);
-
-  return {
-    ...shell,
-    notice
-  };
+  shell.body.append(heading, intro, pageTitle, sectionTitle, sectionList, controlSummary, agentSection, fieldArea, notice);
+  return { ...shell, pageTitle, sectionList, controlSummary, agentSection, agentStatus, assessmentResult, navigationProposal, safeFillSection, fieldArea, notice, setAgentStatus, showAssessment, showNavigationProposal, focusSafeField, setResumableSession };
 }
 
 /**

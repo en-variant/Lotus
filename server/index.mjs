@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createOpenAIAgentTurn } from "./openai-agent.mjs";
 
 const PORT = Number(process.env.PORT || 8787);
 const MAX_BODY_BYTES = 128 * 1024;
@@ -92,12 +93,37 @@ function createPlan(targetId) {
 
 export function createLotusPlanServer() {
   return createServer(async (request, response) => {
-  response.setHeader("Access-Control-Allow-Origin", "*");
+  const origin = request.headers.origin;
+  if (origin?.startsWith("chrome-extension://")) {
+    response.setHeader("Access-Control-Allow-Origin", origin);
+  } else if (!origin) {
+    response.setHeader("Access-Control-Allow-Origin", "*");
+  }
   response.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
   response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  response.setHeader("Vary", "Origin");
 
   if (request.method === "OPTIONS") {
     response.writeHead(204).end();
+    return;
+  }
+
+  if (request.url === "/agent/turn") {
+    if (request.method !== "POST") {
+      sendJson(response, 405, { error: "Use POST /agent/turn." });
+      return;
+    }
+    if (origin && !origin.startsWith("chrome-extension://")) {
+      sendJson(response, 403, { error: "The Lotus AI route accepts requests only from the extension." });
+      return;
+    }
+    try {
+      const payload = await readJson(request);
+      const result = await createOpenAIAgentTurn(payload);
+      sendJson(response, 200, result);
+    } catch (error) {
+      sendJson(response, error.status || 502, { error: error.message || "The AI request failed." });
+    }
     return;
   }
 
