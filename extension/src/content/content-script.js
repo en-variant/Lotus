@@ -597,10 +597,10 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
         <span>2</span> BILL PROCESS
       </div>
 
-      <form id="bill-form" novalidate>
+      <form id="lookup-form" novalidate>
         <label for="consumer">Consumer Account Number</label>
         <input
-          id="consumer"
+          id="consumer-account"
           type="text"
           inputmode="numeric"
           autocomplete="off"
