@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import test from "node:test";
+import { isDemoSnapshot } from "../shared/snapshot-validator.js";
 
 const source = await readFile(new URL("./service-worker.js", import.meta.url), "utf8");
 
@@ -25,7 +26,7 @@ function bootWorker(fetchImpl) {
     } },
     scripting: { async executeScript(options) { injected = options; } }
   };
-  vm.runInNewContext(source, { chrome, fetch: fetchImpl, AbortSignal, URL, console });
+  vm.runInNewContext(source.replace(/^import \{ isDemoSnapshot \} from ".*";\n/, ""), { chrome, fetch: fetchImpl, AbortSignal, URL, console, isDemoSnapshot });
   return {
     chrome,
     get onMessage() { return onMessage; },
@@ -54,9 +55,16 @@ test("worker forwards only the sanitized snapshot to the local plan endpoint", a
   });
   const snapshot = {
     url: "",
-    title: "Demo portal",
-    elements: [{ id: "e2", role: "text-input", name: "Consumer Account Number", visible: true }],
-    text_blocks: []
+    title: "City Electricity Services — Demo Portal",
+    elements: [{
+      id: "e2",
+      role: "text-input",
+      name: "Consumer Account Number",
+      type: "text",
+      visible: true,
+      context: ""
+    }],
+    text_blocks: ["This portal is for the Lotus demo only. Do not enter real account or personal information. It does not connect to an electricity provider or process payments."]
   };
 
   const response = await new Promise(resolve => {
