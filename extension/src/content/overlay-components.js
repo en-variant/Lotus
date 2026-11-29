@@ -100,6 +100,28 @@ function createBannerIcon(kind) {
         fill: "currentColor"
       })
     );
+  } else if (kind === "neutral") {
+    svg.append(
+      createSvgElement("circle", {
+        cx: "10",
+        cy: "10",
+        r: "8.25",
+        stroke: "currentColor",
+        "stroke-width": "1.75"
+      }),
+      createSvgElement("circle", {
+        cx: "10",
+        cy: "6.3",
+        r: "1",
+        fill: "currentColor"
+      }),
+      createSvgElement("path", {
+        d: "M10 9V14",
+        stroke: "currentColor",
+        "stroke-width": "1.85",
+        "stroke-linecap": "round"
+      })
+    );
   } else {
     svg.append(
       createSvgElement("circle", {
@@ -168,7 +190,7 @@ export function createBanner({
 /**
  * Safely update a banner's visibility, icon/spinner, and textContent.
  * @param {HTMLElement} banner
- * @param {{ visible: boolean, text?: string, loading?: boolean, iconKind?: "error" | "info" | "warning" }} state
+ * @param {{ visible: boolean, text?: string, loading?: boolean, iconKind?: "error" | "info" | "warning" | "neutral" }} state
  */
 export function setBannerState(banner, { visible, text = "", loading = false, iconKind = "info" }) {
   banner.replaceChildren();
@@ -636,7 +658,12 @@ export function validateConsumerAccountNumber(rawValue) {
  * and strict client-side validation (no network calls, no simulated lookup).
  * @param {{ onShowOriginal: () => void, onStop: () => void }} options
  */
-export function renderElectricityLookupScreen({ onShowOriginal, onStop }) {
+export function renderElectricityLookupScreen({
+  onShowOriginal,
+  onStop,
+  plan = null,
+  planStatus = "unavailable"
+}) {
   const shell = createOverlayShell({
     brandName: "Lotus",
     badgeText: "Guided View",
@@ -645,14 +672,19 @@ export function renderElectricityLookupScreen({ onShowOriginal, onStop }) {
     onStop
   });
 
-  const heading = createHeading("Find Your Electricity Bill", {
+  const heading = createHeading(
+  plan?.components[0]?.text ??
+    "Find Your Electricity Bill",
+  {
     id: "lotus-title",
     level: 1
-  });
+  }
+);
 
   const intro = createExplainer(
+  plan?.components[1]?.text ??
     "Enter your electricity consumer account number to get started. You can find this number on your latest electricity bill or electricity service receipt."
-  );
+);
 
   const demoNotice = createBanner({
     id: "demo-notice",
@@ -662,17 +694,45 @@ export function renderElectricityLookupScreen({ onShowOriginal, onStop }) {
   demoNotice.classList.add("lotus-demo-notice");
   setBannerState(demoNotice, {
     visible: true,
-    text: "Fictional demo only. Do not enter real consumer account numbers or personal information.",
+   text: plan
+  ? `${plan.components[3].text} Do not enter real consumer account numbers or personal information.`
+  : "Fictional demo only. Do not enter real consumer account numbers or personal information.",
     iconKind: "warning"
   });
+const planStatusBanner = createBanner({
+  id: "plan-status",
+  variant: "status",
+  role: "status",
+  ariaLive: "polite",
+  hidden: false
+});
 
+const planStatusMessages = {
+  loading: "Connecting to backend. You can continue entering your details.",
+  connected: "Backend connected. Using verified ScreenPlan.",
+  unavailable: "Backend unavailable. Using local guided view.",
+  invalid: "Backend plan rejected. Using safe local guided view."
+};
+
+setBannerState(planStatusBanner, {
+  visible: true,
+  text: planStatusMessages[planStatus] ??
+    planStatusMessages.unavailable,
+  loading: planStatus === "loading",
+  iconKind: planStatus === "connected"
+    ? "info"
+    : planStatus === "invalid"
+      ? "warning"
+      : "neutral"
+});
   const form = document.createElement("form");
   form.id = "lookup-form";
   form.noValidate = true;
 
   const consumerField = createField({
     id: "consumer-number",
-    label: "Consumer Account Number",
+    label: plan?.components[2]?.label ??
+  "Consumer Account Number",
     required: true,
     tagText: "Required",
     placeholder: "e.g. 0041289A",
@@ -681,7 +741,10 @@ export function renderElectricityLookupScreen({ onShowOriginal, onStop }) {
     inputType: "text",
     autocomplete: "off"
   });
-
+if (plan) {
+  consumerField.input.dataset.lotusBind =
+    plan.components[2].bind;
+}
   const sectionField = createField({
     id: "section-code",
     label: "Section / Subdivision Code",
@@ -777,18 +840,56 @@ export function renderElectricityLookupScreen({ onShowOriginal, onStop }) {
     statusBanner
   );
 
-  shell.body.append(heading, intro, demoNotice, form);
+  shell.body.append(
+  heading,
+  intro,
+  demoNotice,
+  planStatusBanner,
+  form
+);
 
-  return {
-    ...shell,
-    form,
-    demoNotice,
-    consumerInput: consumerField.input,
-    sectionInput: sectionField.input,
-    errorBanner,
-    statusBanner,
-    continueBtn
-  };
+function applyScreenPlan(newPlan, newStatus) {
+  if (newPlan && newStatus === "connected") {
+    heading.textContent = newPlan.components[0].text;
+
+    intro.textContent = newPlan.components[1].text;
+
+    consumerField.labelEl.textContent =
+      newPlan.components[2].label;
+
+    consumerField.input.dataset.lotusBind =
+      newPlan.components[2].bind;
+
+    setBannerState(demoNotice, {
+      visible: true,
+      text: `${newPlan.components[3].text} Do not enter real consumer account numbers or personal information.`,
+      iconKind: "warning"
+    });
+  }
+
+  setBannerState(planStatusBanner, {
+  visible: true,
+  text: planStatusMessages[newStatus] ??
+    planStatusMessages.unavailable,
+  loading: newStatus === "loading",
+  iconKind: newStatus === "connected"
+    ? "info"
+    : newStatus === "invalid"
+      ? "warning"
+      : "neutral"
+});
+}
+return {
+  ...shell,
+  form,
+  demoNotice,
+  consumerInput: consumerField.input,
+  sectionInput: sectionField.input,
+  errorBanner,
+  statusBanner,
+  continueBtn,
+  applyScreenPlan
+};
 }
 
 /**

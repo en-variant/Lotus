@@ -1,11 +1,13 @@
+import { validateScreenPlan } from "../shared/screen-plan-validator.js";
 import { sanitizeSnapshot } from "../shared/sanitizer.ts";
+import { approvedText } from "../shared/approved-text.js";
 import { OVERLAY_STYLES, RESTORE_BUTTON_STYLES } from "./overlay-styles.js";
 import {
   renderElectricityLookupScreen,
   renderUnsupportedPageScreen,
   createRestoreButton
 } from "./overlay-components.js";
-(() => {
+(async () => {
   function isVisible(element) {
   if (!element || !element.isConnected) {
     return false;
@@ -195,6 +197,41 @@ function getContext(element) {
 
   return "";
 }
+async function fetchScreenPlan(snapshot) {
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: "LOTUS_REQUEST_PLAN",
+      snapshot: snapshot
+    });
+
+    if (!response || response.ok !== true) {
+      return {
+        plan: null,
+        status: "unavailable"
+      };
+    }
+
+    const plan = response.plan;
+
+    if (!validateScreenPlan(plan, snapshot)) {
+      return {
+        plan: null,
+        status: "invalid"
+      };
+    }
+
+    return {
+      plan: plan,
+      status: "connected"
+    };
+
+  } catch {
+    return {
+      plan: null,
+      status: "unavailable"
+    };
+  }
+}
 function collectSnapshot() {
   const selector = [
     "h1", "h2", "h3", "h4", "h5", "h6",
@@ -273,29 +310,7 @@ function collectSnapshot() {
     }
     return;
   }
-  const approvedText = new Set([
-  "City Electricity Services — Demo Portal",
 
-  "Monthly Energy Consumption and Dues",
-  "Enter Service Connection Particulars",
-  "Illustrative Current Charges",
-
-  "Section / Subdivision Code",
-  "Consumer Account Number",
-  "Registered Mobile Number (optional)",
-  "Fetch Bill Details",
-  "Start another lookup",
-
-  "text",
-
-  "Consumer Services Portal > Online Bill Enquiry and Payment",
-
-  "Please ensure the consumer account particulars match the registered service connection. This is a fictional demo portal. No payment is collected or submitted.",
-
-  "This portal is for the Lotus demo only. Do not enter real account or personal information. It does not connect to an electricity provider or process payments.",
-
-  "Demo only: these values are fictional. Lotus does not submit a payment."
-]);
 const rawSnapshot = collectSnapshot();
 const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
 
@@ -503,21 +518,40 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
     restore.focus({ preventScroll: true });
   };
 
-  const ui = isTrustedDemoPortal(snapshot)
-    ? renderElectricityLookupScreen({
-        onShowOriginal: showOriginalPage,
-        onStop: cleanup
-      })
-    : renderUnsupportedPageScreen({
-        onShowOriginal: showOriginalPage,
-        onStop: cleanup
-      });
+  const trustedDemo = isTrustedDemoPortal(snapshot);
+
+
+const ui = trustedDemo
+  ? renderElectricityLookupScreen({
+      onShowOriginal: showOriginalPage,
+      onStop: cleanup,
+      plan: null,
+      planStatus: "loading"
+    })
+  : renderUnsupportedPageScreen({
+      onShowOriginal: showOriginalPage,
+      onStop: cleanup
+    });
 
   host._lotusCleanup = cleanup;
   shadow.append(style, ui.screen);
   shadow.addEventListener("keydown", onShadowKeyDown);
   document.addEventListener("focusin", onDocumentFocusIn, true);
   document.documentElement.append(host);
-  inertManager.apply();
+    inertManager.apply();
   ui.card.focus({ preventScroll: true });
+
+  if (trustedDemo) {
+    const { plan, status } =
+      await fetchScreenPlan(snapshot);
+
+    if (
+      !host.isConnected ||
+      document.getElementById(hostId) !== host
+    ) {
+      return;
+    }
+
+    ui.applyScreenPlan(plan, status);
+  }
 })();
