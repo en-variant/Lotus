@@ -598,7 +598,7 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
       </div>
 
       <form id="lookup-form" novalidate>
-        <label for="consumer">Consumer Account Number</label>
+        <label for="consumer-account">Consumer Account Number</label>
         <input
           id="consumer-account"
           type="text"
@@ -625,10 +625,21 @@ const snapshot = sanitizeSnapshot(rawSnapshot, approvedText);
 
         <div
           class="message"
-          id="message"
-          role="status"
-          aria-live="polite"
-        ></div>
+          <div
+  class="message"
+  id="account-error"
+  role="alert"
+  aria-live="assertive"
+  hidden
+></div>
+
+<div
+  class="message"
+  id="lookup-status"
+  role="status"
+  aria-live="polite"
+  hidden
+></div>
       </form>
     </section>
 
