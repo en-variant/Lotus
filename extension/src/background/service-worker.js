@@ -4,6 +4,14 @@ chrome.action.onClicked.addListener(async (tab) => {
   if (!tab.id) return;
 
   try {
+    const pageOrigin = getHttpOrigin(tab.url);
+    if (pageOrigin && chrome.permissions?.request) {
+      const pageUrl = new URL(pageOrigin);
+      const originPattern = `${pageUrl.protocol}//${pageUrl.hostname}/*`;
+      const granted = await chrome.permissions.request({ origins: [originPattern] });
+      if (!granted) return;
+    }
+
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       files: ["dist/content-script.js"]

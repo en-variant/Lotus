@@ -11,7 +11,7 @@ See [AI Navigator Specification](AI_NAVIGATOR_SPEC.md) for the interaction loop,
 ## Current implementation
 
 - The local fictional portal has a fixed plan and one explicitly confirmed consumer-number fill.
-- Other sites show a local page guide. With explicit consent, bounded page observations and the task are sent to the local server's OpenAI Responses API integration; form values are not included in agent requests or history.
+- Other sites show a local page guide. With explicit consent, bounded page observations and the task are sent to the local server's OpenAI-compatible Chat Completions integration; form values are not included in agent requests or history.
 - The agent can request page reinspection, region inspection, scroll/highlight, return a suitability assessment, propose a locally classified task field, or offer a visible same-origin link for the user to open. It never activates a link or submits the website itself.
 - A same-origin task session stores only the goal and origin in `chrome.storage.session`. Full-page same-origin navigation reinjects Lotus and presents a user-triggered resume; SPA route changes, meaningful visible content changes, and confirmed fills during an active session trigger a fresh observation and assessment. Automatic reassessment is capped at six changes per minute. The session clears after an origin change, tab close, or explicit stop.
 - Safe candidate values are entered in Lotus and filled locally only after a second confirmation. Personal or uncertain fields are manual and can be highlighted on the original page.
@@ -26,7 +26,7 @@ See [AI Navigator Specification](AI_NAVIGATOR_SPEC.md) for the interaction loop,
 - [x] Define an explainable page/task rating and local disposition gates.
 - [x] Add typed observation, assessment, tool proposal, and result contracts.
 - [x] Add bounded in-memory tool history and per-assessment consent in the extension.
-- [x] Add an OpenAI Responses API adapter with strict tools, request/response validation, and no-content logging.
+- [x] Add an OpenAI-compatible Chat Completions adapter with strict tools, request/response validation, and no-content logging.
 
 ### 2. Field privacy and human handoff
 

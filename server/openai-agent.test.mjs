@@ -13,7 +13,18 @@ function mockFetchWith(body, capture = {}) {
   return async (url, options) => {
     capture.url = url;
     capture.options = options;
-    return { ok: true, json: async () => body };
+    // Keep test fixtures concise while returning the KodeKey Chat Completions shape.
+    const responseBody = body.output ? {
+      choices: [{ message: {
+        content: body.output_text || null,
+        tool_calls: body.output.filter(item => item.type === "function_call").map(item => ({
+          id: item.call_id,
+          type: "function",
+          function: { name: item.name, arguments: item.arguments }
+        }))
+      } }]
+    } : body;
+    return { ok: true, json: async () => responseBody };
   };
 }
 
@@ -29,7 +40,7 @@ test("requires explicit consent before contacting OpenAI", async () => {
   assert.equal(called, false);
 });
 
-test("sends bounded observation with storage disabled and validates assessment", async () => {
+test("sends a bounded Chat Completions request and validates assessment", async () => {
   const capture = {};
   const result = await createOpenAIAgentTurn({
     consent: true,
@@ -54,10 +65,9 @@ test("sends bounded observation with storage disabled and validates assessment",
   });
 
   const request = JSON.parse(capture.options.body);
-  assert.equal(capture.url, "https://api.openai.com/v1/responses");
-  assert.equal(request.store, false);
+  assert.equal(capture.url, "https://api.openai.com/v1/chat/completions");
   assert.equal(request.model, "test-model");
-  assert.equal(request.tools.some(tool => tool.name === "report_assessment"), true);
+  assert.equal(request.tools.some(tool => tool.function.name === "report_assessment"), true);
   assert.equal(result.kind, "tool_call");
   assert.equal(result.call.name, "report_assessment");
 });

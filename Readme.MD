@@ -34,22 +34,19 @@ Issue-ready descriptions are collected in [DAY2_ISSUES.md](docs/DAY2_ISSUES.md).
 
 ## Run the starter pieces
 
-- To enable agent assessments, run the local server with a server-side OpenAI API key. In a terminal, enter it without echoing it, then start the server:
+- To enable agent assessments, open the repository's `.env` file and paste your API key after `OPENAI_API_KEY=`. Set `OPENAI_BASE_URL` to the base URL of a service that supports OpenAI-compatible Chat Completions; the server appends `/chat/completions`. Set `OPENAI_MODEL` to the exact model ID shown by your provider. The default is `https://api.openai.com/v1`. Then start the local server:
 
   ```bash
-  read -rsp "OpenAI API key: " OPENAI_API_KEY
-  printf '\n'
-  export OPENAI_API_KEY
   node server/index.mjs
   ```
 
-  The key stays in the server environment; do not paste it into the extension or commit it. Without a key, the demo `/plan` route still works, while `/agent/turn` reports that configuration is missing.
+  The server loads the root `.env` file. The API key stays on the server; do not paste it into the extension or commit `.env`. Without a key, the demo `/plan` route still works, while `/agent/turn` reports that configuration is missing. `.env.example` documents the settings without containing a key.
   OpenAI API calls may incur usage charges; check the [current API pricing](https://platform.openai.com/pricing/) before enabling the agent.
 - Open `demo-portal/index.html` in Chrome for the mock site.
 - In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and select the `extension/` directory. Click the Lotus toolbar button on the mock portal to show the bill-lookup overlay.
 - To try the agent path, open a public page that does not require login or contain personal information, click Lotus, enter a task, and check the OpenAI data-sharing consent before selecting **Assess this page**.
 
-On the fictional demo portal, the extension uses a fixed local plan and one confirmed consumer-number fill. On other pages, the user can consent to send a bounded observation and task to the local OpenAI Responses API adapter. The AI returns a rating and may inspect, scroll, highlight, propose a safe field, or offer a visible same-origin link. The extension computes the final decision locally. It never sends field values or link destinations to the model; fills use values typed in Lotus and require confirmation. Navigation requires the user's click, and Lotus blocks links outside the current site origin. During an active task, Lotus reassesses after same-origin SPA route changes, meaningful visible page text/control changes, and confirmed fills (up to six automatic reassessments per minute). A task session stores only the user goal and current site origin in browser session storage. After a full-page navigation Lotus reinjects and offers a **Resume same-site task** button. The session is cleared when Lotus is stopped, the tab closes, or the site origin changes. Lotus does not follow links on the user's behalf.
+On the fictional demo portal, the extension uses a fixed local plan and one confirmed consumer-number fill. On other pages, the user can consent to send a bounded observation and task to the local OpenAI-compatible Chat Completions adapter. The AI returns a rating and may inspect, scroll, highlight, propose a safe field, or offer a visible same-origin link. The extension computes the final decision locally. It never sends field values or link destinations to the model; fills use values typed in Lotus and require confirmation. Navigation requires the user's click, and Lotus blocks links outside the current site origin. During an active task, Lotus reassesses after same-origin SPA route changes, meaningful visible page text/control changes, and confirmed fills (up to six automatic reassessments per minute). A task session stores only the user goal and current site origin in browser session storage. After a full-page navigation Lotus reinjects and offers a **Resume same-site task** button. The session is cleared when Lotus is stopped, the tab closes, or the site origin changes. Lotus does not follow links on the user's behalf.
 
 See the [AI navigator specification](docs/AI_NAVIGATOR_SPEC.md) and [product roadmap](docs/PRODUCT_ROADMAP.md) for the intended agent loop, rating gates, and implementation stages.
 

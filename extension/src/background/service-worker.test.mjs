@@ -11,6 +11,7 @@ function bootWorker(fetchImpl) {
   let onClicked;
   let onUpdated;
   let injected;
+  let requestedOrigins;
   const sessionStore = {};
   const chrome = {
     runtime: {
@@ -18,6 +19,7 @@ function bootWorker(fetchImpl) {
       onMessage: { addListener(listener) { onMessage = listener; } }
     },
     action: { onClicked: { addListener(listener) { onClicked = listener; } } },
+    permissions: { async request({ origins }) { requestedOrigins = origins; return true; } },
     tabs: { onUpdated: { addListener(listener) { onUpdated = listener; } } },
     storage: { session: {
       async set(values) { Object.assign(sessionStore, values); },
@@ -32,6 +34,7 @@ function bootWorker(fetchImpl) {
     get onMessage() { return onMessage; },
     get onClicked() { return onClicked; },
     get injected() { return injected; },
+    get requestedOrigins() { return requestedOrigins; },
     get onUpdated() { return onUpdated; },
     sessionStore
   };
@@ -39,9 +42,10 @@ function bootWorker(fetchImpl) {
 
 test("toolbar click injects the bundled content script into the active tab", async () => {
   const worker = bootWorker(async () => { throw new Error("unexpected plan request"); });
-  await worker.onClicked({ id: 12 });
+  await worker.onClicked({ id: 12, url: "https://example.com/path" });
   assert.equal(worker.injected.target.tabId, 12);
   assert.equal(worker.injected.files[0], "dist/content-script.js");
+  assert.equal(worker.requestedOrigins?.[0], "https://example.com/*");
 });
 
 test("worker forwards only the sanitized snapshot to the local plan endpoint", async () => {

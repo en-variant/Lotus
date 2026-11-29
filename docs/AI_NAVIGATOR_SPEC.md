@@ -6,7 +6,7 @@ Lotus is an AI-assisted navigator, not a one-shot page-to-screen converter. A us
 
 The AI can propose what to inspect or do. The extension remains the authority that decides whether a tool call is permitted. The model never receives a general JavaScript, selector, or arbitrary browser-control capability.
 
-The selected provider is the OpenAI Responses API. The server uses strict function tools and executes the tool loop through the extension; the model does not execute browser operations itself. The API key belongs only in the server environment. Requests set `store: false`; this does not replace the user's consent or the provider's applicable data-processing policy. See [OpenAI function calling](https://platform.openai.com/docs/guides/function-calling), [Responses API](https://platform.openai.com/docs/api-reference/responses/create), and [structured outputs](https://platform.openai.com/docs/guides/structured-outputs).
+The server uses the OpenAI-compatible Chat Completions API with strict function tools and executes the tool loop through the extension; the model does not execute browser operations itself. The API key belongs only in the local server environment. Provider data retention policies apply. See [OpenAI function calling](https://platform.openai.com/docs/guides/function-calling) and the [Chat Completions API](https://platform.openai.com/docs/api-reference/chat/create).
 
 ## Session loop
 

@@ -69,7 +69,7 @@ The `node_modules` and `dist` directories are excluded from Git.
 - Generic local page guide for non-demo websites; a conservative local field classifier offers candidate non-personal task fields for user-entered, confirmed fills and marks personal/uncertain fields for manual completion.
 - Generic page observations and Lotus-entered task values are not sent to the current demo plan endpoint.
 - Personal/uncertain field highlighting on the original page.
-- OpenAI Responses API agent route with bounded tools and local score thresholds.
+- OpenAI-compatible Chat Completions agent route with bounded tools and local score thresholds.
 - Per-assessment consent UI and local suitability result display.
 - Fictional demo privacy warning.
 - Original-page toggle, restore and stop controls.
