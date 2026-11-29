@@ -65,7 +65,7 @@ The mock portal marks its consumer-number input with the easy-to-find HTML attri
 data-lotus-demo-id="demo-consumer-number"
 ```
 
-For the first integration, Member 3 may use **`demo-consumer-number`** as the snapshot ID for that input. If the collector generates its normal `eN` IDs instead, Member 4's server will match the visible input by its accessible name and return the actual snapshot ID. The literal demo ID is only a placeholder until that mapping is connected; never execute an action if the returned ID is not present in the current live snapshot.
+The collector assigns its generated `eN` ID to the input in the snapshot. The server matches the visible input by its accessible name and returns that actual ID. It uses **`demo-consumer-number`** only as a placeholder when there is no match; the extension rejects that plan unless the placeholder is present in the live snapshot. The end-to-end test exercises the generated-ID path.
 
 ## Out of scope for this screen
 

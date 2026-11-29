@@ -42,6 +42,10 @@ export const OVERLAY_STYLES = `
     box-sizing: border-box;
   }
 
+  [hidden] {
+    display: none !important;
+  }
+
   .screen {
     position: fixed;
     inset: 0;
@@ -320,6 +324,64 @@ export const OVERLAY_STYLES = `
     margin-bottom: 18px;
   }
 
+  .lotus-preview-page-title {
+    margin: 18px 0 6px;
+    padding: 12px 14px;
+    border: 1px solid var(--lotus-card-border);
+    border-radius: var(--lotus-radius-control);
+    color: var(--lotus-ink-muted);
+    font-size: 0.95rem;
+    overflow-wrap: anywhere;
+  }
+
+  .lotus-preview-list {
+    display: grid;
+    gap: 8px;
+    margin: 10px 0 16px;
+    padding: 0;
+    list-style: none;
+  }
+
+  .lotus-preview-list li {
+    padding: 11px 14px;
+    border: 1px solid var(--lotus-card-border);
+    border-radius: var(--lotus-radius-control);
+    background: var(--lotus-surface-tint);
+    color: var(--lotus-ink);
+    overflow-wrap: anywhere;
+  }
+
+  .lotus-preview-summary {
+    margin: 12px 0 18px;
+    color: var(--lotus-ink-muted);
+    font-size: 0.9rem;
+  }
+
+  .lotus-personal-data-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 12px 0 16px;
+    padding: 12px;
+    border: 1px solid var(--lotus-warning-border);
+    border-radius: var(--lotus-radius-control);
+    background: var(--lotus-warning-bg);
+    color: var(--lotus-warning-ink);
+  }
+
+  .lotus-personal-data-check input {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    margin: 2px 0 0;
+    accent-color: var(--lotus-purple-700);
+  }
+
+  .lotus-personal-data-check label {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
   .lotus-banner-icon {
     width: 20px;
     height: 20px;
@@ -407,6 +469,24 @@ export const OVERLAY_STYLES = `
     margin-top: 22px;
     padding-top: 18px;
     border-top: 1px solid var(--lotus-divider);
+  }
+
+  .lotus-confirmation-card {
+    margin-top: 20px;
+    padding: 20px;
+    border: 2px solid var(--lotus-purple-600);
+    border-radius: 16px;
+    background: #fbfaff;
+  }
+
+  .lotus-confirmation-card h2 {
+    margin: 0 0 10px;
+    font-size: 1.3rem;
+  }
+
+  .lotus-confirmation-card p {
+    margin: 0;
+    line-height: 1.5;
   }
 
   .secondary,

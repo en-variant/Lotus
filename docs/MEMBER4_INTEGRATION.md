@@ -55,11 +55,11 @@ If an element is a visible `text-input` whose accessible name/context indicates 
 }
 ```
 
-### Temporary demo target ID
+### Demo target ID behavior
 
-The shared placeholder is **`demo-consumer-number`**. The mock portal marks its account-number input with `data-lotus-demo-id="demo-consumer-number"`. Member 3 can preserve that value as the snapshot ID for this input. If the collector instead assigns an ID such as `e12`, it should include the accessible name “Consumer Account Number”; the server will return that actual snapshot ID.
+The portal also marks its input with `data-lotus-demo-id="demo-consumer-number"`, but the collector assigns the live snapshot ID (for example, `e12`). The server matches the visible text input by its accessible name/context and returns the ID from that snapshot. If no matching input exists, it returns `demo-consumer-number` as a placeholder; the extension rejects that plan unless the placeholder is itself present as a visible target. The working integration test confirms the actual generated ID is used.
 
-If no matching input is in the snapshot, the server uses the placeholder ID so the fixed plan shape remains easy to connect. Member 3 must treat that as an unresolved placeholder and must not execute an action unless the ID exists in the current live snapshot. Replace the placeholder with the actual ID when the collector is ready.
+The extension currently accepts only the expected visible consumer-number field on the local demo portal. It validates the returned target against its current snapshot and DOM before filling.
 
 ## Error responses
 

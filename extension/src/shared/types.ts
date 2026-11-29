@@ -30,6 +30,7 @@ export interface SnapshotElement {
   value?: string;
   options?: string[];
   visible: boolean;
+  disabled?: boolean;
   context?: string;
 }
 
@@ -70,3 +71,45 @@ export interface ActionResult {
   observed_change: string;
   error?: string;
 }
+
+export type SiteDecision = "guided-assistance" | "read-only" | "stop";
+
+export interface SuitabilityDimensions {
+  page_clarity: number;
+  task_fit: number;
+  target_reliability: number;
+  safe_assistability: number;
+}
+
+/** Model-produced evidence; the extension computes the final score and decision. */
+export interface SuitabilityEvidence {
+  dimensions: SuitabilityDimensions;
+  evidence: string[];
+  concerns: string[];
+}
+
+export interface SuitabilityResult extends SuitabilityEvidence {
+  score: number;
+  decision: SiteDecision;
+  hard_stops: string[];
+}
+
+export type AgentBrowserTool =
+  | { tool: "inspect_current_page" }
+  | { tool: "inspect_region"; target: string }
+  | { tool: "scroll_to"; target: string }
+  | { tool: "highlight_human_fields" }
+  | { tool: "propose_fill"; target: string; explanation: string }
+  | { tool: "propose_navigation"; target: string; explanation: string };
+
+/** A bounded live-page observation. It deliberately has no field-value or raw-URL property. */
+export interface BrowserObservation {
+  page_token: string;
+  title: string;
+  text_blocks: string[];
+  elements: Array<Pick<SnapshotElement, "id" | "role" | "name" | "type" | "visible" | "disabled" | "context"> & {
+    handling?: FieldHandling;
+  }>;
+}
+
+export type FieldHandling = "safe-to-fill-candidate" | "human-only" | "uncertain";

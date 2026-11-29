@@ -1,13 +1,14 @@
 # Lotus
 
-Lotus is a Chrome extension prototype that turns a cluttered website into a simpler, more accessible interface in the user's chosen language. The original website remains open underneath; Lotus reads the page, proposes a screen, waits for the user's confirmation, and performs supported actions on the original page.
+Lotus is an AI-assisted Chrome website navigator. It observes the current page through bounded browser tools, rates whether the user's task is suitable for guidance, and helps with clearly non-personal fields. Users enter values in Lotus; personal and uncertain fields remain for them to complete on the original site.
 
 ## MVP boundaries
 
 - Demonstrate an English mock electricity-bill portal and a simplified overlay.
-- Keep page understanding, screen plans, overlay rendering, and action execution as separate pieces joined by the shared contracts in `extension/src/shared/types.ts`.
-- Do not automate login, OTP, captcha, card entry, or a real payment. The demo stops at the final payment confirmation.
-- Redact sensitive field values before a snapshot leaves the browser. Treat page text as untrusted content.
+- Use an iterative, bounded agent tool loop rather than trusting a one-shot plan.
+- Never send field values to OpenAI. Page text and the task are sent only after explicit consent and may still contain personal information.
+- Do not automate login, OTP, CAPTCHA, payment, or destructive actions. The extension applies local hard stops regardless of the AI rating.
+- Treat page text as untrusted content and revalidate every target before acting.
 - Keep typed input working even when voice is unavailable.
 
 ## Repository layout
@@ -22,25 +23,38 @@ docs/        Team plan and project decisions
 
 ## First day
 
-Start with [the Day 1 assignments and seven-day roadmap](docs/DAY1_PLAN.md). Agree on the contracts before parallel implementation. Keep the MVP narrow: first get snapshot → plan → render → fill one field working on the mock portal.
+The original Day 1 assignments are historical. Follow the current [AI navigator specification](docs/AI_NAVIGATOR_SPEC.md) and [product roadmap](docs/PRODUCT_ROADMAP.md) for the updated direction.
 
 The first screen is specified in [DAY1_OVERLAY_SPEC.md](docs/DAY1_OVERLAY_SPEC.md). The local `/plan` request and response, including the temporary `demo-consumer-number` target ID, are documented in [MEMBER4_INTEGRATION.md](docs/MEMBER4_INTEGRATION.md).
 
 ## Run the starter pieces
 
-- Start the fixed plan stub with `node server/index.mjs` (Node.js 20 or newer); it listens on `http://127.0.0.1:8787` and expects a sanitized snapshot.
+- To enable agent assessments, run the local server with a server-side OpenAI API key. In a terminal, enter it without echoing it, then start the server:
+
+  ```bash
+  read -rsp "OpenAI API key: " OPENAI_API_KEY
+  printf '\n'
+  export OPENAI_API_KEY
+  node server/index.mjs
+  ```
+
+  The key stays in the server environment; do not paste it into the extension or commit it. Without a key, the demo `/plan` route still works, while `/agent/turn` reports that configuration is missing.
+  OpenAI API calls may incur usage charges; check the [current API pricing](https://platform.openai.com/pricing/) before enabling the agent.
 - Open `demo-portal/index.html` in Chrome for the mock site.
 - In Chrome, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked**, and select the `extension/` directory. Click the Lotus toolbar button on the mock portal to show the bill-lookup overlay.
+- To try the agent path, open a public page that does not require login or contain personal information, click Lotus, enter a task, and check the OpenAI data-sharing consent before selecting **Assess this page**.
 
-The overlay currently validates the account number and provides original-page/stop controls. Its page-action connection and snapshot pipeline still need Member 3 integration. The server response is fixed for the first vertical slice and does not call an LLM.
+On the fictional demo portal, the extension uses a fixed local plan and one confirmed consumer-number fill. On other pages, the user can consent to send a bounded observation and task to the local OpenAI Responses API adapter. The AI returns a rating and may inspect, scroll, highlight, propose a safe field, or offer a visible same-origin link. The extension computes the final decision locally. It never sends field values or link destinations to the model; fills use values typed in Lotus and require confirmation. Navigation requires the user's click, and Lotus blocks links outside the current site origin. During an active task, Lotus reassesses after same-origin SPA route changes, meaningful visible page text/control changes, and confirmed fills (up to six automatic reassessments per minute). A task session stores only the user goal and current site origin in browser session storage. After a full-page navigation Lotus reinjects and offers a **Resume same-site task** button. The session is cleared when Lotus is stopped, the tab closes, or the site origin changes. Lotus does not follow links on the user's behalf.
 
-Run the automated checks with `npm install` followed by `npm test`.
+See the [AI navigator specification](docs/AI_NAVIGATOR_SPEC.md) and [product roadmap](docs/PRODUCT_ROADMAP.md) for the intended agent loop, rating gates, and implementation stages.
+
+Build the extension from `extension/` with `npm run build`. Run repository checks with `npm test`; they cover the demo portal, field safety, mocked OpenAI-agent requests, same-origin task sessions, link proposals, SPA navigation, and in-place page updates. The OpenAI agent is not yet verified against a live public site or real API key.
 
 ## Safety and demo rules
 
 - Only use mock or public pages without signing in for the demo.
 - Never submit a real payment or use anyone's account.
-- The extension requests page access only when the user enables it for a site; avoid broad host permissions.
+- The extension uses the user's toolbar activation (`activeTab`) for access and continues only on that same origin. It does not request broad site permissions.
 - Irreversible actions require a specific human confirmation and are never triggered by voice alone.
 - Describe prompt-injection protection as risk reduction, not a guarantee.
 

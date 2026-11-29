@@ -10,3 +10,154 @@ chrome.action.onClicked.addListener(async (tab) => {
     console.error("Lotus could not start on this tab", error);
   }
 });
+
+const PLAN_MESSAGE = "LOTUS_REQUEST_LOCAL_PLAN";
+const PLAN_ENDPOINT = "http://127.0.0.1:8787/plan";
+const AGENT_MESSAGE = "LOTUS_AGENT_TURN";
+const AGENT_ENDPOINT = "http://127.0.0.1:8787/agent/turn";
+const SESSION_MESSAGE = "LOTUS_AGENT_SESSION";
+const sessionKey = tabId => `lotus-agent-session:${tabId}`;
+
+function getHttpOrigin(url) {
+  try {
+    const parsed = new URL(url);
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleSessionMessage(message, sender, sendResponse) {
+  if (sender.id !== chrome.runtime.id || !sender.tab?.id || !chrome.storage?.session) {
+    sendResponse({ ok: false, error: "A Lotus tab session is unavailable." });
+    return false;
+  }
+  const tabId = sender.tab.id;
+  const key = sessionKey(tabId);
+  if (message.action === "start") {
+    const origin = getHttpOrigin(sender.tab.url);
+    if (!origin || typeof message.goal !== "string" || !message.goal.trim() || message.goal.length > 500) {
+      sendResponse({ ok: false, error: "Same-site resume is available only for a valid website task." });
+      return false;
+    }
+    await chrome.storage.session.set({ [key]: { goal: message.goal.trim(), origin } });
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (message.action === "get") {
+    const stored = (await chrome.storage.session.get(key))[key];
+    const origin = getHttpOrigin(sender.tab.url);
+    if (!stored || !origin || stored.origin !== origin) {
+      if (stored) await chrome.storage.session.remove(key);
+      sendResponse({ ok: true, session: null });
+      return false;
+    }
+    sendResponse({ ok: true, session: { goal: stored.goal } });
+    return false;
+  }
+  if (message.action === "stop") {
+    await chrome.storage.session.remove(key);
+    sendResponse({ ok: true });
+    return false;
+  }
+  sendResponse({ ok: false, error: "Unknown Lotus session operation." });
+  return false;
+}
+
+chrome.tabs?.onUpdated?.addListener(async (tabId, changeInfo, tab) => {
+  if (changeInfo.status !== "complete") return;
+  const key = sessionKey(tabId);
+  if (!chrome.storage?.session) return;
+  const stored = (await chrome.storage.session.get(key))[key];
+  if (!stored) return;
+  const origin = getHttpOrigin(tab.url || changeInfo.url);
+  if (!origin || origin !== stored.origin) {
+    await chrome.storage.session.remove(key);
+    return;
+  }
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ["dist/content-script.js"]
+    });
+  } catch {
+    // activeTab allows same-origin continuation; a permission boundary or restricted page ends the session.
+    await chrome.storage.session.remove(key);
+  }
+});
+
+chrome.tabs?.onRemoved?.addListener(tabId => {
+  chrome.storage?.session?.remove(sessionKey(tabId));
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const isPlanRequest = message?.type === PLAN_MESSAGE;
+  const isAgentRequest = message?.type === AGENT_MESSAGE;
+  const isSessionRequest = message?.type === SESSION_MESSAGE;
+  if (!isPlanRequest && !isAgentRequest && !isSessionRequest) return false;
+
+  if (isSessionRequest) {
+    handleSessionMessage(message, sender, sendResponse).catch(() => {
+      sendResponse({ ok: false, error: "Lotus could not update the task session." });
+    });
+    return true;
+  }
+
+  if (sender.id !== chrome.runtime.id || !sender.tab?.id) {
+    sendResponse({ ok: false, error: "Plan requests must come from an active Lotus tab." });
+    return false;
+  }
+
+  if (isAgentRequest) {
+    if (message.payload?.consent !== true) {
+      sendResponse({ ok: false, error: "Consent is required before page information is sent to OpenAI." });
+      return false;
+    }
+
+    fetch(AGENT_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(message.payload),
+      signal: AbortSignal.timeout(22000)
+    })
+      .then(async response => {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.error || "The Lotus AI service rejected the request.");
+        sendResponse({ ok: true, ...body });
+      })
+      .catch(error => {
+        sendResponse({
+          ok: false,
+          error: error.message || "The Lotus AI service is unavailable."
+        });
+      });
+    return true;
+  }
+
+  if (!message.snapshot || !Array.isArray(message.snapshot.elements)) {
+    sendResponse({ ok: false, error: "A sanitized page snapshot is required." });
+    return false;
+  }
+
+  fetch(PLAN_ENDPOINT, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ snapshot: message.snapshot }),
+    signal: AbortSignal.timeout(5000)
+  })
+    .then(async response => {
+      const body = await response.json();
+      if (!response.ok) {
+        throw new Error(body.error || "The local plan service rejected the request.");
+      }
+      sendResponse({ ok: true, plan: body });
+    })
+    .catch(() => {
+      sendResponse({
+        ok: false,
+        error: "The local Lotus plan service is unavailable. Show the original page to continue."
+      });
+    });
+
+  return true;
+});
