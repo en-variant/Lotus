@@ -70,3 +70,75 @@ test("assessment evidence is bounded before it reaches the UI", () => {
   assert.ok(result.evidence.every(item => item.length <= 240));
   assert.ok(result.concerns.every(item => item.length <= 240));
 });
+
+test("negative assessment dimensions fail closed", () => {
+  const input = assessment(80);
+  input.dimensions.page_clarity = -1;
+
+  const result = evaluateSuitability(input);
+
+  assert.equal(result.score, 0);
+  assert.equal(result.decision, "stop");
+  assert.ok(result.hard_stops.includes("invalid-assessment"));
+});
+
+test("fractional assessment dimensions fail closed", () => {
+  const input = assessment(80);
+  input.dimensions.task_fit = 20.5;
+
+  const result = evaluateSuitability(input);
+
+  assert.equal(result.score, 0);
+  assert.equal(result.decision, "stop");
+});
+
+test("missing assessment dimension fails closed", () => {
+  const input = assessment(80);
+  Reflect.deleteProperty(input.dimensions, "safe_assistability");
+
+  const result = evaluateSuitability(input);
+
+  assert.equal(result.score, 0);
+  assert.equal(result.decision, "stop");
+  assert.ok(result.hard_stops.includes("invalid-assessment"));
+});
+
+test("model supplied decision cannot override local policy", () => {
+  const input = {
+    ...assessment(100),
+    decision: "guided-assistance",
+    hard_stops: []
+  };
+
+  const result = evaluateSuitability(input, [
+    "payment-required"
+  ]);
+
+  assert.equal(result.decision, "stop");
+  assert.ok(result.hard_stops.includes("payment-required"));
+});
+
+test("duplicate local hard stops are deduplicated", () => {
+  const result = evaluateSuitability(assessment(100), [
+    "authentication-required",
+    "authentication-required",
+    "payment-required"
+  ]);
+
+  assert.equal(result.decision, "stop");
+
+  assert.deepEqual(result.hard_stops, [
+    "authentication-required",
+    "payment-required"
+  ]);
+});
+
+test("non-finite assessment dimensions fail closed", () => {
+  const input = assessment(80);
+  input.dimensions.target_reliability = Infinity;
+
+  const result = evaluateSuitability(input);
+
+  assert.equal(result.score, 0);
+  assert.equal(result.decision, "stop");
+});
